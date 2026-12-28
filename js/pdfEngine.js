@@ -128,7 +128,7 @@ export async function buildRecognitionPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const pages = pdfDoc.getPages();
     const p0 = pages[0];
     const p1 = pages[1] || pages[0];
@@ -286,7 +286,7 @@ export async function buildRosterPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const c = PDF_COORDINATES.roster;
     const ink = rgb(0.06, 0.1, 0.18);
 
@@ -422,23 +422,23 @@ export async function buildRosterPdf(payload, templateBase64 = null) {
       if (member) {
         page.drawText(String(member.name || '').slice(0, 26), {
           x: tableX + 26,
-          y: rowBottomY + 13,
-          size: 9.5,
-          font: sans,
+          y: rowBottomY + 12,
+          size: 12,
+          font: serif,
           color: ink,
         });
-        page.drawText(String(member.phone || '').slice(0, 20), {
+        page.drawText(String(member.phone || '').slice(0, 18), {
           x: tableX + col1W + 8,
-          y: rowBottomY + 13,
-          size: 9.5,
-          font: sans,
+          y: rowBottomY + 12,
+          size: 12,
+          font: serif,
           color: ink,
         });
-        page.drawText(String(member.email || '').slice(0, 27), {
+        page.drawText(String(member.email || '').slice(0, 24), {
           x: tableX + col1W + col2W + 8,
-          y: rowBottomY + 13,
-          size: 8.8,
-          font: sans,
+          y: rowBottomY + 12,
+          size: 12,
+          font: serif,
           color: ink,
         });
       }
@@ -464,7 +464,7 @@ export async function buildAdvisorPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const pages = pdfDoc.getPages();
     const p0 = pages[0];
     const p1 = pages[1] || pages[0];
@@ -562,7 +562,7 @@ export async function buildLeaderAgreementPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const pages = pdfDoc.getPages();
     const p0 = pages[0];
     const p1 = pages[1] || pages[0];
@@ -658,7 +658,7 @@ export async function buildEmailRequestPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const p0 = pdfDoc.getPage(0);
     const c = PDF_COORDINATES.email;
     const ink = rgb(0.06, 0.1, 0.18);
@@ -719,7 +719,7 @@ export async function buildOfficerUpdatePdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const p0 = pdfDoc.getPage(0);
     const c = PDF_COORDINATES.officers;
     const ink = rgb(0.06, 0.1, 0.18);
@@ -800,7 +800,7 @@ export async function buildCategoryPdf(payload, templateBase64 = null) {
 
   if (templateBase64) {
     const pdfDoc = await PDFDocument.load(base64ToUint8Array(templateBase64));
-    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
     const p0 = pdfDoc.getPage(0);
     const c = PDF_COORDINATES.category;
     const ink = rgb(0.06, 0.1, 0.18);

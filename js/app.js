@@ -180,10 +180,20 @@ function toast(message, type = 'info') {
     error: 'bg-rose-700 text-white border-rose-500/80',
     info: 'bg-slate-900 text-white border-slate-700/80',
   };
-  el.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-xl border text-sm font-medium animate-toast flex items-center gap-2 ${colors[type] || colors.info}`;
-  el.innerHTML = `<span class="w-2 h-2 rounded-full ${type === 'error' ? 'bg-rose-300' : 'bg-amberGold-400'}"></span><span>${esc(message)}</span>`;
+  el.className = `pointer-events-auto px-4 py-3 rounded-2xl shadow-xl border text-sm font-medium animate-toast flex items-center justify-between gap-3 ${colors[type] || colors.info}`;
+  el.innerHTML = `
+    <div class="flex items-center gap-2.5 min-w-0">
+      <span class="w-2 h-2 rounded-full shrink-0 ${type === 'error' ? 'bg-rose-300' : (type === 'success' ? 'bg-emerald-400' : 'bg-amberGold-400')}"></span>
+      <span class="truncate">${esc(message)}</span>
+    </div>
+    <button type="button" class="toast-dismiss text-white/70 hover:text-white text-xs font-bold shrink-0 px-1" aria-label="Dismiss">✕</button>
+  `;
+  const timer = setTimeout(() => el.remove(), 3800);
+  el.querySelector('.toast-dismiss').addEventListener('click', () => {
+    clearTimeout(timer);
+    el.remove();
+  });
   container.appendChild(el);
-  setTimeout(() => el.remove(), 3600);
 }
 
 function destroyActivePads() {
@@ -193,6 +203,8 @@ function destroyActivePads() {
 
 // ---------- Global Escape Key Handler for All Modals & Popovers ----------
 function closeTopPopup() {
+  const confirmModal = document.getElementById('admin-confirm-modal');
+  if (confirmModal) { confirmModal.remove(); return true; }
   const catMenu = document.getElementById('cat-dropdown-panel');
   if (catMenu && !catMenu.classList.contains('hidden')) {
     catMenu.classList.add('hidden');
@@ -2132,14 +2144,19 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
   modal.id = 'pdf-preview-modal';
   modal.className = 'fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-6 animate-fade-in';
   modal.innerHTML = `
-    <div class="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl h-[92vh] sm:h-[88vh] flex flex-col overflow-hidden animate-scale-in">
-      <div class="bg-spartan-950 text-white px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+    <div class="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-5xl h-[92vh] sm:h-[88vh] flex flex-col overflow-hidden animate-scale-in">
+      <div class="bg-spartan-950 text-white px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <span class="w-2.5 h-2.5 rounded-full bg-amberGold-400 shrink-0"></span>
           <h3 class="font-display font-bold text-sm sm:text-base truncate">${esc(fileLabel)}</h3>
           <span id="preview-page-count" class="text-[11px] text-spartan-200 font-mono shrink-0"></span>
         </div>
-        <div class="flex items-center gap-1.5 sm:gap-2">
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          <div class="inline-flex items-center bg-white/10 rounded-xl p-0.5 border border-white/15">
+            <button id="preview-zoom-out" type="button" class="px-2 py-1 rounded-lg hover:bg-white/15 text-xs font-bold transition" title="Zoom out">−</button>
+            <button id="preview-zoom-reset" type="button" class="px-2 py-1 rounded-lg hover:bg-white/15 text-[11px] font-mono font-semibold transition min-w-[46px]" title="Reset zoom">100%</button>
+            <button id="preview-zoom-in" type="button" class="px-2 py-1 rounded-lg hover:bg-white/15 text-xs font-bold transition" title="Zoom in">+</button>
+          </div>
           <button id="preview-report-err" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
             Report Error
           </button>
@@ -2151,10 +2168,12 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
           </button>
         </div>
       </div>
-      <div id="preview-pages-wrap" class="flex-1 bg-slate-200/80 overflow-y-auto p-3 sm:p-6 space-y-4">
-        <div class="flex flex-col items-center justify-center py-12 text-slate-500 gap-3">
-          <div class="w-9 h-9 rounded-full border-4 border-spartan-100 border-t-spartan-700 animate-spin"></div>
-          <span class="text-xs font-medium">Rendering pages...</span>
+      <div id="preview-pages-wrap" class="flex-1 bg-slate-200/80 overflow-auto p-3 sm:p-6 select-none">
+        <div id="preview-pages-inner" class="space-y-4 mx-auto">
+          <div class="flex flex-col items-center justify-center py-12 text-slate-500 gap-3">
+            <div class="w-9 h-9 rounded-full border-4 border-spartan-100 border-t-spartan-700 animate-spin"></div>
+            <span class="text-xs font-medium">Rendering pages...</span>
+          </div>
         </div>
       </div>
     </div>
@@ -2175,28 +2194,90 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
 
   document.body.appendChild(modal);
 
-  // Render pages via PDF.js canvas (works cleanly on iOS Safari, Android Chrome, and Desktop!)
+  // Render pages via PDF.js canvas with zoom + click-and-drag panning
   const wrap = modal.querySelector('#preview-pages-wrap');
+  const inner = modal.querySelector('#preview-pages-inner');
   const countEl = modal.querySelector('#preview-page-count');
+  const zoomOutBtn = modal.querySelector('#preview-zoom-out');
+  const zoomResetBtn = modal.querySelector('#preview-zoom-reset');
+  const zoomInBtn = modal.querySelector('#preview-zoom-in');
+
+  let zoom = 1;
+  let baseWidth = Math.max(280, Math.min(wrap.clientWidth - 32, 760));
+  const pageCards = [];
+
+  function applyZoom(newZoom) {
+    zoom = Math.min(2.5, Math.max(0.75, Math.round(newZoom * 100) / 100));
+    zoomResetBtn.textContent = `${Math.round(zoom * 100)}%`;
+    const targetW = Math.round(baseWidth * zoom);
+    inner.style.width = `${targetW}px`;
+    pageCards.forEach((card) => {
+      card.style.width = `${targetW}px`;
+    });
+    wrap.style.cursor = zoom > 1 ? 'grab' : 'default';
+  }
+
+  zoomOutBtn.addEventListener('click', () => applyZoom(zoom - 0.25));
+  zoomInBtn.addEventListener('click', () => applyZoom(zoom + 0.25));
+  zoomResetBtn.addEventListener('click', () => {
+    applyZoom(1);
+    wrap.scrollTo({ left: 0, top: 0, behavior: 'smooth' });
+  });
+
+  // Ctrl + wheel zoom on desktop
+  wrap.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey) return;
+    e.preventDefault();
+    applyZoom(zoom + (e.deltaY < 0 ? 0.2 : -0.2));
+  }, { passive: false });
+
+  // Click-and-drag panning when zoomed in
+  let panning = false;
+  let panStartX = 0;
+  let panStartY = 0;
+  let panScrollLeft = 0;
+  let panScrollTop = 0;
+
+  wrap.addEventListener('mousedown', (e) => {
+    if (zoom <= 1) return;
+    panning = true;
+    wrap.style.cursor = 'grabbing';
+    panStartX = e.clientX;
+    panStartY = e.clientY;
+    panScrollLeft = wrap.scrollLeft;
+    panScrollTop = wrap.scrollTop;
+  });
+
+  window.addEventListener('mousemove', (e) => {
+    if (!panning) return;
+    wrap.scrollLeft = panScrollLeft - (e.clientX - panStartX);
+    wrap.scrollTop = panScrollTop - (e.clientY - panStartY);
+  });
+
+  window.addEventListener('mouseup', () => {
+    if (!panning) return;
+    panning = false;
+    wrap.style.cursor = zoom > 1 ? 'grab' : 'default';
+  });
 
   if (window.pdfjsLib) {
     try {
       const pdf = await window.pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
       countEl.textContent = `(${pdf.numPages} ${pdf.numPages === 1 ? 'page' : 'pages'})`;
-      wrap.innerHTML = '';
+      inner.innerHTML = '';
 
-      const availableWidth = Math.max(280, Math.min(wrap.clientWidth - 24, 780));
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      // Render at high resolution (2.5x) so zooming up to 250% stays sharp
+      const renderScaleBoost = Math.min(Math.max(window.devicePixelRatio || 1, 2), 2.5);
 
       for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
         const page = await pdf.getPage(pageNum);
         const baseViewport = page.getViewport({ scale: 1 });
-        const displayScale = availableWidth / baseViewport.width;
-        const renderViewport = page.getViewport({ scale: displayScale * dpr });
+        const displayScale = baseWidth / baseViewport.width;
+        const renderViewport = page.getViewport({ scale: displayScale * renderScaleBoost });
 
         const pageCard = document.createElement('div');
         pageCard.className = 'mx-auto bg-white rounded-xl shadow-md overflow-hidden border border-slate-300/80';
-        pageCard.style.maxWidth = `${Math.round(availableWidth)}px`;
+        pageCard.style.width = `${baseWidth}px`;
 
         const canvas = document.createElement('canvas');
         canvas.width = Math.floor(renderViewport.width);
@@ -2206,11 +2287,13 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
         canvas.style.display = 'block';
 
         pageCard.appendChild(canvas);
-        wrap.appendChild(pageCard);
+        inner.appendChild(pageCard);
+        pageCards.push(pageCard);
 
         const ctx = canvas.getContext('2d');
         await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
       }
+      applyZoom(1);
       return;
     } catch (err) {
       console.warn('PDF.js render fallback:', err);

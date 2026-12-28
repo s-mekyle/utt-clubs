@@ -322,25 +322,49 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
     });
 
     wrap.querySelectorAll('.admin-delete-row').forEach((btn) => {
-      btn.addEventListener('click', async () => {
+      btn.addEventListener('click', () => {
         const tr = btn.closest('tr');
         const key = tr.dataset.rowKey;
         const item = applications.find((x) => x.applicationKey === key);
         const label = item?.clubName ? `${item.clubName} (${key})` : key;
-        if (!window.confirm(`Remove application "${label}"? This removes the row from the tracker.`)) return;
-        btn.disabled = true;
-        btn.textContent = '...';
-        try {
-          await adminDeleteApplication(adminSession.username, adminSession.passcode, key);
-          applications = applications.filter((x) => x.applicationKey !== key);
-          renderKpis();
-          renderTable();
-          toast(`Removed application ${key}`, 'success');
-        } catch (err) {
-          toast(err.message || 'Could not remove application.', 'error');
-          btn.disabled = false;
-          btn.textContent = 'Remove';
-        }
+
+        const existing = document.getElementById('admin-confirm-modal');
+        if (existing) existing.remove();
+        const modal = document.createElement('div');
+        modal.id = 'admin-confirm-modal';
+        modal.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in';
+        modal.innerHTML = `
+          <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4 animate-scale-in">
+            <h3 class="font-display text-lg font-bold text-slate-900">Remove Application?</h3>
+            <p class="text-xs text-slate-600 leading-relaxed">
+              This will permanently remove <strong>${escapeHtml(label)}</strong> from the Google Sheet tracker.
+            </p>
+            <div class="flex items-center justify-end gap-2 pt-2">
+              <button id="confirm-cancel-btn" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition">Cancel</button>
+              <button id="confirm-delete-btn" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">Remove</button>
+            </div>
+          </div>
+        `;
+        const close = () => modal.remove();
+        modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+        modal.querySelector('#confirm-cancel-btn').addEventListener('click', close);
+        modal.querySelector('#confirm-delete-btn').addEventListener('click', async () => {
+          const delBtn = modal.querySelector('#confirm-delete-btn');
+          delBtn.disabled = true;
+          delBtn.textContent = 'Removing...';
+          try {
+            await adminDeleteApplication(adminSession.username, adminSession.passcode, key);
+            applications = applications.filter((x) => x.applicationKey !== key);
+            close();
+            renderKpis();
+            renderTable();
+            toast(`Removed application ${key}`, 'success');
+          } catch (err) {
+            close();
+            toast(err.message || 'Could not remove application.', 'error');
+          }
+        });
+        document.body.appendChild(modal);
       });
     });
   }
