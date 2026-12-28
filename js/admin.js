@@ -1,7 +1,7 @@
 /**
  * Admin Tracking Dashboard for Giovann Valentine (Vice President) & Mekyle Sieunarine (Admin)
  */
-import { PORTAL_CONFIG } from './config.js?v=9';
+import { PORTAL_CONFIG } from './config.js?v=10';
 import {
   adminLogin,
   adminListApplications,
@@ -13,7 +13,7 @@ import {
   updateDriveFiles,
   fetchDriveTemplates,
   isLiveBackend,
-} from './api.js?v=9';
+} from './api.js?v=10';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -26,7 +26,7 @@ import {
   buildConstitutionPdf,
   buildEventsBudgetPdf,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=9';
+} from './pdfEngine.js?v=10';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 
@@ -140,7 +140,7 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
           <h1 class="font-display text-3xl font-bold text-slate-900 mt-1.5">Club Recognition Tracker</h1>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          ${String(adminSession.username || '').toLowerCase() !== 'giovann' ? `
+          ${String(adminSession.role || '').trim().toLowerCase() === 'president' ? `
             <a href="${PORTAL_CONFIG.GOOGLE_SHEET_URL}" target="_blank" rel="noopener"
               class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
               Google Sheet ↗
