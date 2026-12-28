@@ -2087,7 +2087,7 @@ function openPdfLoadingModal(fileLabel) {
   return () => modal.remove();
 }
 
-function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
+async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
   const existing = document.getElementById('pdf-preview-modal');
   if (existing) existing.remove();
 
@@ -2096,28 +2096,32 @@ function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
 
   const modal = document.createElement('div');
   modal.id = 'pdf-preview-modal';
-  modal.className = 'fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 animate-fade-in';
+  modal.className = 'fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-2 sm:p-6 animate-fade-in';
   modal.innerHTML = `
-    <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl h-[88vh] flex flex-col overflow-hidden animate-scale-in">
-      <div class="bg-spartan-950 text-white px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-2.5">
-          <span class="w-2.5 h-2.5 rounded-full bg-amberGold-400"></span>
-          <h3 class="font-display font-bold text-sm sm:text-base">${esc(fileLabel)}</h3>
+    <div class="bg-white rounded-2xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl h-[92vh] sm:h-[88vh] flex flex-col overflow-hidden animate-scale-in">
+      <div class="bg-spartan-950 text-white px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="w-2.5 h-2.5 rounded-full bg-amberGold-400 shrink-0"></span>
+          <h3 class="font-display font-bold text-sm sm:text-base truncate">${esc(fileLabel)}</h3>
+          <span id="preview-page-count" class="text-[11px] text-spartan-200 font-mono shrink-0"></span>
         </div>
-        <div class="flex items-center gap-2">
-          <button id="preview-report-err" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
-            Report Error on File
+        <div class="flex items-center gap-1.5 sm:gap-2">
+          <button id="preview-report-err" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
+            Report Error
           </button>
-          <button id="preview-download-btn" class="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition">
-            Download PDF
+          <button id="preview-download-btn" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition">
+            Download
           </button>
           <button id="preview-close-btn" class="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white transition" aria-label="Close preview">
             ${ICONS.close}
           </button>
         </div>
       </div>
-      <div class="flex-1 bg-slate-100 relative">
-        <iframe src="${blobUrl}" title="${esc(fileLabel)}" class="w-full h-full border-0"></iframe>
+      <div id="preview-pages-wrap" class="flex-1 bg-slate-200/80 overflow-y-auto p-3 sm:p-6 space-y-4">
+        <div class="flex flex-col items-center justify-center py-12 text-slate-500 gap-3">
+          <div class="w-9 h-9 rounded-full border-4 border-spartan-100 border-t-spartan-700 animate-spin"></div>
+          <span class="text-xs font-medium">Rendering pages...</span>
+        </div>
       </div>
     </div>
   `;
@@ -2136,6 +2140,52 @@ function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
   });
 
   document.body.appendChild(modal);
+
+  // Render pages via PDF.js canvas (works cleanly on iOS Safari, Android Chrome, and Desktop!)
+  const wrap = modal.querySelector('#preview-pages-wrap');
+  const countEl = modal.querySelector('#preview-page-count');
+
+  if (window.pdfjsLib) {
+    try {
+      const pdf = await window.pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+      countEl.textContent = `(${pdf.numPages} ${pdf.numPages === 1 ? 'page' : 'pages'})`;
+      wrap.innerHTML = '';
+
+      const availableWidth = Math.max(280, Math.min(wrap.clientWidth - 24, 780));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+      for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+        const page = await pdf.getPage(pageNum);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const displayScale = availableWidth / baseViewport.width;
+        const renderViewport = page.getViewport({ scale: displayScale * dpr });
+
+        const pageCard = document.createElement('div');
+        pageCard.className = 'mx-auto bg-white rounded-xl shadow-md overflow-hidden border border-slate-300/80';
+        pageCard.style.maxWidth = `${Math.round(availableWidth)}px`;
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.floor(renderViewport.width);
+        canvas.height = Math.floor(renderViewport.height);
+        canvas.style.width = '100%';
+        canvas.style.height = 'auto';
+        canvas.style.display = 'block';
+
+        pageCard.appendChild(canvas);
+        wrap.appendChild(pageCard);
+
+        const ctx = canvas.getContext('2d');
+        await page.render({ canvasContext: ctx, viewport: renderViewport }).promise;
+      }
+      return;
+    } catch (err) {
+      console.warn('PDF.js render fallback:', err);
+    }
+  }
+
+  // Fallback to native iframe if PDF.js CDN was unavailable
+  wrap.className = 'flex-1 bg-slate-100 relative';
+  wrap.innerHTML = `<iframe src="${blobUrl}" title="${esc(fileLabel)}" class="w-full h-full border-0"></iframe>`;
 }
 
 function openFileErrorModal(preselectedFile = '') {
