@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js?v=7';
+import { PORTAL_CONFIG } from './config.js?v=8';
 import {
   isLiveBackend,
   createApplication,
@@ -11,8 +11,9 @@ import {
   fetchDriveTemplates,
   submitApplication,
   reportFileError,
-} from './api.js?v=7';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=7';
+  fetchAcademicEvents,
+} from './api.js?v=8';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=8';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -26,8 +27,8 @@ import {
   buildEventsBudgetPdf,
   buildSubmissionPacket,
   triggerPdfDownload,
-} from './pdfEngine.js?v=7';
-import { renderAdminView } from './admin.js?v=7';
+} from './pdfEngine.js?v=8';
+import { renderAdminView } from './admin.js?v=8';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -249,6 +250,9 @@ function openCustomDatePicker(currentIso, onSelect) {
   const existing = document.getElementById('custom-datepicker-modal');
   if (existing) existing.remove();
 
+  const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTHS_FULL = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
   const today = new Date();
   let selectedYear = today.getFullYear();
   let selectedMonth = today.getMonth();
@@ -263,47 +267,174 @@ function openCustomDatePicker(currentIso, onSelect) {
 
   let viewYear = selectedYear;
   let viewMonth = selectedMonth;
+  let viewMode = 'days'; // 'days' | 'months' | 'years'
+  let yearPageStart = viewYear - 2;
+  let academicEvents = [];
+  let loadingAcademic = true;
 
   const backdrop = document.createElement('div');
   backdrop.id = 'custom-datepicker-modal';
-  backdrop.className = 'fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in';
+  backdrop.className = 'fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in';
+
+  function isoFor(y, m, d) {
+    return `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function eventsForDay(iso) {
+    return academicEvents.filter((ev) => ev.start <= iso && iso <= (ev.end || ev.start));
+  }
+
+  function eventsForMonth(y, m) {
+    const monthStart = isoFor(y, m, 1);
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    const monthEnd = isoFor(y, m, lastDay);
+    return academicEvents.filter((ev) => ev.start <= monthEnd && (ev.end || ev.start) >= monthStart);
+  }
+
+  function formatShortSpan(ev) {
+    const s = formatReadableDate(ev.start).replace(/\s+\d{4}$/, '');
+    if (!ev.end || ev.end === ev.start) return s;
+    const e = formatReadableDate(ev.end).replace(/\s+\d{4}$/, '');
+    return `${s} - ${e}`;
+  }
 
   function renderCalendar() {
-    const monthName = new Date(viewYear, viewMonth, 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-    const firstDow = new Date(viewYear, viewMonth, 1).getDay();
-    const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+    const monthEvents = eventsForMonth(viewYear, viewMonth);
 
-    const blanks = Array.from({ length: firstDow }, () => `<div></div>`).join('');
-    const days = Array.from({ length: daysInMonth }, (_, i) => {
-      const dayNum = i + 1;
-      const isSelected = selectedDay && selectedDay.y === viewYear && selectedDay.m === viewMonth && selectedDay.d === dayNum;
-      const isToday = today.getFullYear() === viewYear && today.getMonth() === viewMonth && today.getDate() === dayNum;
-      return `
-        <button type="button" data-day="${dayNum}"
-          class="dp-day h-9 w-9 mx-auto rounded-xl text-xs font-semibold transition flex items-center justify-center ${
-            isSelected
-              ? 'bg-spartan-700 text-white shadow-sm'
-              : (isToday ? 'border border-spartan-500 text-spartan-800 bg-spartan-50 hover:bg-spartan-100' : 'text-slate-700 hover:bg-slate-100')
-          }">
-          ${dayNum}
+    let headerCenterHtml = '';
+    if (viewMode === 'days') {
+      headerCenterHtml = `
+        <div class="flex items-center gap-1.5">
+          <button type="button" id="dp-mode-months" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 font-display font-bold text-sm transition" title="Choose month">
+            ${MONTHS_FULL[viewMonth]} ▾
+          </button>
+          <button type="button" id="dp-mode-years" class="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 font-display font-bold text-sm transition" title="Choose year">
+            ${viewYear} ▾
+          </button>
+        </div>
+      `;
+    } else if (viewMode === 'months') {
+      headerCenterHtml = `
+        <button type="button" id="dp-mode-years" class="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 font-display font-bold text-sm transition" title="Choose year">
+          ${viewYear} ▾
         </button>
       `;
-    }).join('');
+    } else {
+      headerCenterHtml = `
+        <span class="font-display font-bold text-sm">${yearPageStart} - ${yearPageStart + 11}</span>
+      `;
+    }
+
+    let gridBodyHtml = '';
+    if (viewMode === 'days') {
+      const firstDow = new Date(viewYear, viewMonth, 1).getDay();
+      const daysInMonth = new Date(viewYear, viewMonth + 1, 0).getDate();
+      const blanks = Array.from({ length: firstDow }, () => `<div></div>`).join('');
+      const days = Array.from({ length: daysInMonth }, (_, i) => {
+        const dayNum = i + 1;
+        const iso = isoFor(viewYear, viewMonth, dayNum);
+        const dayEvs = eventsForDay(iso);
+        const isSelected = selectedDay && selectedDay.y === viewYear && selectedDay.m === viewMonth && selectedDay.d === dayNum;
+        const isToday = today.getFullYear() === viewYear && today.getMonth() === viewMonth && today.getDate() === dayNum;
+        const titleAttr = dayEvs.length ? esc(dayEvs.map((e) => e.title).join(' | ')) : '';
+        return `
+          <button type="button" data-day="${dayNum}" ${titleAttr ? `title="${titleAttr}"` : ''}
+            class="dp-day relative h-10 w-10 mx-auto rounded-xl text-xs font-semibold transition flex flex-col items-center justify-center ${
+              isSelected
+                ? 'bg-spartan-700 text-white shadow-sm'
+                : (isToday ? 'border border-spartan-500 text-spartan-800 bg-spartan-50 hover:bg-spartan-100' : 'text-slate-700 hover:bg-slate-100')
+            }">
+            <span>${dayNum}</span>
+            ${dayEvs.length ? `<span class="w-1.5 h-1.5 rounded-full mt-0.5 ${isSelected ? 'bg-amberGold-300' : 'bg-amberGold-500'}"></span>` : ''}
+          </button>
+        `;
+      }).join('');
+
+      gridBodyHtml = `
+        <div class="grid grid-cols-7 text-center text-[11px] font-bold text-slate-400 mb-2">
+          <div>Su</div><div>Mo</div><div>Tu</div><div>We</div><div>Th</div><div>Fr</div><div>Sa</div>
+        </div>
+        <div class="grid grid-cols-7 gap-y-1">
+          ${blanks}${days}
+        </div>
+      `;
+    } else if (viewMode === 'months') {
+      gridBodyHtml = `
+        <div class="grid grid-cols-3 gap-2 py-2">
+          ${MONTHS_SHORT.map((mLabel, mIdx) => {
+            const hasEv = eventsForMonth(viewYear, mIdx).length > 0;
+            const isCurrent = mIdx === viewMonth;
+            return `
+              <button type="button" data-month="${mIdx}"
+                class="dp-month-btn py-3 px-2 rounded-xl text-xs font-bold transition flex flex-col items-center justify-center gap-1 ${
+                  isCurrent
+                    ? 'bg-spartan-700 text-white shadow-sm'
+                    : 'bg-slate-50 text-slate-700 hover:bg-spartan-50 hover:text-spartan-800 border border-slate-200/70'
+                }">
+                <span>${mLabel}</span>
+                ${hasEv ? `<span class="w-1.5 h-1.5 rounded-full ${isCurrent ? 'bg-amberGold-300' : 'bg-amberGold-500'}"></span>` : '<span class="w-1.5 h-1.5"></span>'}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    } else {
+      const years = Array.from({ length: 12 }, (_, i) => yearPageStart + i);
+      gridBodyHtml = `
+        <div class="grid grid-cols-3 gap-2 py-2">
+          ${years.map((yr) => {
+            const isCurrent = yr === viewYear;
+            return `
+              <button type="button" data-year="${yr}"
+                class="dp-year-btn py-3 px-2 rounded-xl text-xs font-bold transition ${
+                  isCurrent
+                    ? 'bg-spartan-700 text-white shadow-sm'
+                    : 'bg-slate-50 text-slate-700 hover:bg-spartan-50 hover:text-spartan-800 border border-slate-200/70'
+                }">
+                ${yr}
+              </button>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    const academicSectionHtml = viewMode === 'days' ? `
+      <div class="mt-3 pt-3 border-t border-slate-100">
+        <div class="flex items-center justify-between mb-2">
+          <span class="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+            <span class="w-2 h-2 rounded-full bg-amberGold-500"></span>
+            UTT Academic Calendar (${MONTHS_SHORT[viewMonth]} ${viewYear})
+          </span>
+          ${loadingAcademic ? `<span class="text-[11px] text-slate-400">Loading...</span>` : ''}
+        </div>
+        ${loadingAcademic ? `
+          <div class="text-xs text-slate-400 py-1.5">Fetching academic dates...</div>
+        ` : (monthEvents.length > 0 ? `
+          <div class="max-h-32 overflow-y-auto space-y-1.5 pr-1">
+            ${monthEvents.map((ev) => `
+              <div class="flex items-start gap-2 text-xs bg-amber-50/70 border border-amber-200/70 rounded-xl px-2.5 py-1.5">
+                <span class="font-mono text-[11px] font-bold text-amber-900 shrink-0">${esc(formatShortSpan(ev))}</span>
+                <span class="text-slate-700 leading-snug">${esc(ev.title)}</span>
+              </div>
+            `).join('')}
+          </div>
+        ` : `
+          <div class="text-xs text-slate-400 py-1">No UTT academic calendar events listed for ${MONTHS_FULL[viewMonth]} ${viewYear}.</div>
+        `)}
+      </div>
+    ` : '';
 
     backdrop.innerHTML = `
-      <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xs overflow-hidden animate-scale-in">
-        <div class="bg-spartan-800 text-white px-5 py-4 flex items-center justify-between">
+      <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-sm overflow-hidden animate-scale-in">
+        <div class="bg-spartan-800 text-white px-4 py-3.5 flex items-center justify-between gap-2">
           <button type="button" id="dp-prev" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center font-bold transition">‹</button>
-          <div class="font-display font-bold text-sm tracking-tight">${monthName}</div>
+          ${headerCenterHtml}
           <button type="button" id="dp-next" class="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center font-bold transition">›</button>
         </div>
         <div class="p-4">
-          <div class="grid grid-cols-7 text-center text-[11px] font-bold text-slate-400 mb-2">
-            <div>Su</div><div>Mo</div><div>Tu</div><div>We</div><div>Th</div><div>Fr</div><div>Sa</div>
-          </div>
-          <div class="grid grid-cols-7 gap-y-1">
-            ${blanks}${days}
-          </div>
+          ${gridBodyHtml}
+          ${academicSectionHtml}
           <div class="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between">
             <button type="button" id="dp-clear" class="text-xs font-semibold text-rose-600 hover:underline">Clear</button>
             <div class="flex items-center gap-2">
@@ -316,29 +447,70 @@ function openCustomDatePicker(currentIso, onSelect) {
     `;
 
     backdrop.querySelector('#dp-prev').addEventListener('click', () => {
-      viewMonth -= 1;
-      if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+      if (viewMode === 'days') {
+        viewMonth -= 1;
+        if (viewMonth < 0) { viewMonth = 11; viewYear -= 1; }
+      } else if (viewMode === 'months') {
+        viewYear -= 1;
+      } else {
+        yearPageStart -= 12;
+      }
       renderCalendar();
     });
+
     backdrop.querySelector('#dp-next').addEventListener('click', () => {
-      viewMonth += 1;
-      if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+      if (viewMode === 'days') {
+        viewMonth += 1;
+        if (viewMonth > 11) { viewMonth = 0; viewYear += 1; }
+      } else if (viewMode === 'months') {
+        viewYear += 1;
+      } else {
+        yearPageStart += 12;
+      }
       renderCalendar();
     });
+
+    backdrop.querySelector('#dp-mode-months')?.addEventListener('click', () => {
+      viewMode = 'months';
+      renderCalendar();
+    });
+
+    backdrop.querySelector('#dp-mode-years')?.addEventListener('click', () => {
+      yearPageStart = viewYear - 2;
+      viewMode = 'years';
+      renderCalendar();
+    });
+
+    backdrop.querySelectorAll('.dp-month-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        viewMonth = Number(btn.dataset.month);
+        viewMode = 'days';
+        renderCalendar();
+      });
+    });
+
+    backdrop.querySelectorAll('.dp-year-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        viewYear = Number(btn.dataset.year);
+        viewMode = 'months';
+        renderCalendar();
+      });
+    });
+
     backdrop.querySelector('#dp-cancel').addEventListener('click', () => backdrop.remove());
     backdrop.querySelector('#dp-clear').addEventListener('click', () => {
       onSelect('');
       backdrop.remove();
     });
     backdrop.querySelector('#dp-today').addEventListener('click', () => {
-      const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      const iso = isoFor(today.getFullYear(), today.getMonth(), today.getDate());
       onSelect(iso);
       backdrop.remove();
     });
     backdrop.querySelectorAll('.dp-day').forEach((btn) => {
       btn.addEventListener('click', () => {
         const d = Number(btn.dataset.day);
-        const iso = `${viewYear}-${String(viewMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const iso = isoFor(viewYear, viewMonth, d);
         onSelect(iso);
         backdrop.remove();
       });
@@ -351,6 +523,15 @@ function openCustomDatePicker(currentIso, onSelect) {
 
   renderCalendar();
   document.body.appendChild(backdrop);
+
+  // Load UTT Academic Calendar events asynchronously (cached after first fetch)
+  fetchAcademicEvents().then((evs) => {
+    academicEvents = evs || [];
+    loadingAcademic = false;
+    if (document.body.contains(backdrop)) {
+      renderCalendar();
+    }
+  });
 }
 
 // ---------- Domain-Locked UTT Email Helpers ----------
@@ -1837,6 +2018,7 @@ function renderStep4Advisor(el) {
 
 // ---------- STEP 5: CONSTITUTION & PROPOSED EVENTS / BUDGET ----------
 function renderStep5ConstitutionEvents(el) {
+  fetchAcademicEvents(); // Prefetch UTT Academic Calendar so the date picker opens instantly
   const con = state.payload.constitution;
   const calcTotal = () => (state.payload.events || []).reduce((sum, e) => sum + (Number(e.cost) || 0), 0);
 

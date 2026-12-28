@@ -1,7 +1,7 @@
 /**
  * Admin Tracking Dashboard for Giovann Valentine (Vice President) & Mekyle Sieunarine (Admin)
  */
-import { PORTAL_CONFIG } from './config.js?v=7';
+import { PORTAL_CONFIG } from './config.js?v=8';
 import {
   adminLogin,
   adminListApplications,
@@ -11,7 +11,7 @@ import {
   loadApplication,
   fetchDriveTemplates,
   isLiveBackend,
-} from './api.js?v=7';
+} from './api.js?v=8';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -23,7 +23,7 @@ import {
   buildCategoryPdf,
   buildConstitutionPdf,
   buildEventsBudgetPdf,
-} from './pdfEngine.js?v=7';
+} from './pdfEngine.js?v=8';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 

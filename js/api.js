@@ -308,3 +308,20 @@ export async function reportFileError({ applicationKey, clubName, fileName, deta
   }
   return { ok: true, reportedAt: new Date().toISOString(), localPreview: true };
 }
+
+let cachedAcademicEvents = null;
+
+export async function fetchAcademicEvents() {
+  if (cachedAcademicEvents) return cachedAcademicEvents;
+  if (isLiveBackend()) {
+    try {
+      const res = await postToAppsScript({ action: 'getAcademicEvents' });
+      cachedAcademicEvents = Array.isArray(res.events) ? res.events : [];
+      return cachedAcademicEvents;
+    } catch (err) {
+      console.warn('Could not load academic calendar:', err);
+      return [];
+    }
+  }
+  return [];
+}
