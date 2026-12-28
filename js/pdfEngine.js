@@ -8,8 +8,8 @@
  *   UTT-formatted fallback PDF so students and admins can preview, print, and submit seamlessly.
  * - Also generates Club Constitution and Proposed Events & Budget PDFs from the guided builders.
  */
-import { PDF_COORDINATES } from './pdfCoordinates.js';
-import { PORTAL_CONFIG } from './config.js';
+import { PDF_COORDINATES } from './pdfCoordinates.js?v=5';
+import { PORTAL_CONFIG } from './config.js?v=5';
 
 function getPdfLib() {
   if (!window.PDFLib) {

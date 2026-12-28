@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js';
+import { PORTAL_CONFIG } from './config.js?v=5';
 import {
   isLiveBackend,
   createApplication,
@@ -11,8 +11,8 @@ import {
   fetchDriveTemplates,
   submitApplication,
   reportFileError,
-} from './api.js';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js';
+} from './api.js?v=5';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=5';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -26,8 +26,8 @@ import {
   buildEventsBudgetPdf,
   buildSubmissionPacket,
   triggerPdfDownload,
-} from './pdfEngine.js';
-import { renderAdminView } from './admin.js';
+} from './pdfEngine.js?v=5';
+import { renderAdminView } from './admin.js?v=5';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
