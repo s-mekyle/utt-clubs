@@ -188,8 +188,8 @@ export async function buildRecognitionPdf(payload, templateBase64 = null) {
   // Fallback Clean Official PDF
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
   const muted = rgb(0.4, 0.45, 0.52);
@@ -487,8 +487,8 @@ export async function buildAdvisorPdf(payload, templateBase64 = null) {
   // Fallback Clean Official PDF (also used for Print & Sign on Paper)
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
   const muted = rgb(0.38, 0.44, 0.51);
@@ -591,8 +591,8 @@ export async function buildLeaderAgreementPdf(payload, templateBase64 = null) {
   // Fallback Clean Official PDF
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
   const muted = rgb(0.38, 0.44, 0.51);
@@ -670,8 +670,8 @@ export async function buildEmailRequestPdf(payload, templateBase64 = null) {
 
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
 
@@ -726,7 +726,15 @@ export async function buildOfficerUpdatePdf(payload, templateBase64 = null) {
 
     p0.drawText(formatDateStr(), { x: c.date.x, y: c.date.y, size: c.date.size, font, color: ink });
     p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
-    p0.drawText('Executive Board', { x: c.newOfficersLabel.x, y: c.newOfficersLabel.y, size: c.newOfficersLabel.size, font, color: ink });
+    const allOfficerNames = order
+      .map((r) => String(officers[r]?.name || '').trim())
+      .filter(Boolean)
+      .join(', ');
+    let namesSize = c.newOfficersLabel.size;
+    while (namesSize > 8 && font.widthOfTextAtSize(allOfficerNames, namesSize) > 365) {
+      namesSize -= 0.5;
+    }
+    p0.drawText(allOfficerNames, { x: c.newOfficersLabel.x, y: c.newOfficersLabel.y, size: namesSize, font, color: ink });
 
     order.forEach((role) => {
       const o = officers[role] || {};
@@ -741,8 +749,8 @@ export async function buildOfficerUpdatePdf(payload, templateBase64 = null) {
 
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
 
@@ -815,8 +823,8 @@ export async function buildCategoryPdf(payload, templateBase64 = null) {
   // Fallback Clean Official PDF
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const serifItalic = await pdfDoc.embedFont(StandardFonts.TimesRomanItalic);
   const ink = rgb(0.08, 0.08, 0.08);
 
@@ -854,8 +862,8 @@ export async function buildConstitutionPdf(payload) {
   const shortName = club.shortName || clubName;
 
   const pdfDoc = await PDFDocument.create();
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
 
@@ -916,8 +924,8 @@ export async function buildEventsBudgetPdf(payload) {
 
   const pdfDoc = await PDFDocument.create();
   const page = pdfDoc.addPage([612, 792]);
-  const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const bold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
+  const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
 
