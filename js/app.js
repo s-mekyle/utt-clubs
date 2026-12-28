@@ -136,6 +136,31 @@ const state = {
   activePads: [],
 };
 
+const ACTIVE_SESSION_KEY = 'utt_active_app_session_v1';
+
+function persistActiveSession() {
+  if (state.view === 'wizard' && state.applicationKey) {
+    try {
+      sessionStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({
+        applicationKey: state.applicationKey,
+        step: state.step,
+      }));
+    } catch {}
+    const url = new URL(window.location.href);
+    if (!url.searchParams.get('sign')) {
+      url.searchParams.set('key', state.applicationKey);
+      window.history.replaceState({}, '', url);
+    }
+  }
+}
+
+function clearActiveSession() {
+  try { sessionStorage.removeItem(ACTIVE_SESSION_KEY); } catch {}
+  const url = new URL(window.location.href);
+  url.search = '';
+  window.history.replaceState({}, '', url);
+}
+
 let autoSaveTimer = null;
 let costDebounceTimer = null;
 
@@ -752,9 +777,8 @@ function renderApp() {
   `;
 
   document.getElementById('nav-home-btn').addEventListener('click', () => {
-    const url = new URL(window.location.href);
-    url.search = '';
-    window.history.replaceState({}, '', url);
+    clearActiveSession();
+    state.applicationKey = '';
     state.view = 'home';
     renderApp();
   });
@@ -943,6 +967,7 @@ function renderHome(main) {
       state.step = 1;
       state.showNewKeyBanner = true;
       state.view = 'wizard';
+      persistActiveSession();
       renderApp();
     } catch (err) {
       toast(err.message || 'Could not start application.', 'error');
@@ -967,6 +992,7 @@ function renderHome(main) {
       state.showNewKeyBanner = false;
       state.step = 1;
       state.view = 'wizard';
+      persistActiveSession();
       toast(`Loaded application ${res.applicationKey}`, 'success');
       renderApp();
     } catch (err) {
@@ -1126,6 +1152,7 @@ function renderWizard(main) {
   function switchWizardStep(newStep) {
     if (newStep === state.step) return;
     state.step = newStep;
+    persistActiveSession();
     persistDraft(false);
     renderCurrentStepInPlace();
   }
@@ -1184,23 +1211,18 @@ function renderStep1Club(el) {
 
       <div class="relative" id="cat-dropdown-root">
         <label class="block text-xs font-semibold text-slate-700 mb-1.5">Organization Category *</label>
-        <button type="button" id="cat-dropdown-trigger"
-          class="modern-input w-full flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-spartan-400 px-4 py-3 text-sm text-left transition">
-          <span id="cat-dropdown-label" class="truncate ${c.category ? 'text-slate-900 font-medium' : 'text-slate-400'}">
-            ${c.category ? esc(c.category) : 'Search and select your club category...'}
-          </span>
-          ${ICONS.chevronDown}
-        </button>
+        <div class="relative flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
+          <input id="cat-search-input" type="text" autocomplete="off"
+            value="${esc(c.category)}"
+            placeholder="Type to search or select a category..."
+            class="w-full px-4 py-3 pr-10 text-sm bg-transparent focus:outline-none text-slate-900 placeholder:text-slate-400" />
+          <button type="button" id="cat-dropdown-toggle" tabindex="-1" class="absolute right-3 text-slate-400 hover:text-slate-600 transition" aria-label="Toggle categories">
+            ${ICONS.chevronDown}
+          </button>
+        </div>
 
         <div id="cat-dropdown-panel"
-          class="hidden absolute left-0 right-0 mt-2 z-40 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scale-in">
-          <div class="p-2.5 border-b border-slate-100 bg-slate-50/70">
-            <div class="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 focus-within:border-spartan-600 focus-within:ring-2 focus-within:ring-spartan-500/15 transition">
-              ${ICONS.search}
-              <input id="cat-search-input" type="text" autocomplete="off" placeholder="Search categories..."
-                class="w-full text-sm bg-transparent focus:outline-none text-slate-900 placeholder:text-slate-400" />
-            </div>
-          </div>
+          class="hidden absolute left-0 right-0 mt-1.5 z-40 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scale-in">
           <div id="cat-options-list" class="max-h-60 overflow-y-auto p-1.5 space-y-0.5"></div>
         </div>
       </div>
@@ -1256,13 +1278,12 @@ function renderStep1Club(el) {
   el.querySelector('#f-club-name').addEventListener('input', (e) => { state.payload.club.name = e.target.value; scheduleAutoSave(); });
   el.querySelector('#f-club-short').addEventListener('input', (e) => { state.payload.club.shortName = e.target.value; scheduleAutoSave(); });
 
-  // Built-in searchable Organization Category dropdown
+  // Inline searchable Organization Category combobox
   const catRoot = el.querySelector('#cat-dropdown-root');
-  const catTrigger = el.querySelector('#cat-dropdown-trigger');
+  const catToggle = el.querySelector('#cat-dropdown-toggle');
   const catPanel = el.querySelector('#cat-dropdown-panel');
   const catSearch = el.querySelector('#cat-search-input');
   const catList = el.querySelector('#cat-options-list');
-  const catLabel = el.querySelector('#cat-dropdown-label');
 
   function renderCategoryOptions(query = '') {
     const q = query.trim().toLowerCase();
@@ -1287,33 +1308,46 @@ function renderStep1Club(el) {
     }).join('');
 
     catList.querySelectorAll('.cat-opt-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
         state.payload.club.category = btn.dataset.cat;
-        catLabel.textContent = btn.dataset.cat;
-        catLabel.className = 'truncate text-slate-900 font-medium';
+        catSearch.value = btn.dataset.cat;
         catPanel.classList.add('hidden');
         scheduleAutoSave();
       });
     });
   }
 
-  catTrigger.addEventListener('click', () => {
-    const isHidden = catPanel.classList.contains('hidden');
-    if (isHidden) {
-      catSearch.value = '';
-      renderCategoryOptions('');
-      catPanel.classList.remove('hidden');
-      requestAnimationFrame(() => catSearch.focus());
+  function openCatPanel(showAll = false) {
+    renderCategoryOptions(showAll ? '' : catSearch.value);
+    catPanel.classList.remove('hidden');
+  }
+
+  catSearch.addEventListener('focus', () => {
+    // Show all options when focusing an already-selected value so user can easily switch or type to filter
+    openCatPanel(catSearch.value === state.payload.club.category);
+  });
+
+  catSearch.addEventListener('input', () => {
+    openCatPanel(false);
+  });
+
+  catToggle.addEventListener('click', () => {
+    if (catPanel.classList.contains('hidden')) {
+      catSearch.focus();
+      openCatPanel(true);
     } else {
       catPanel.classList.add('hidden');
     }
   });
 
-  catSearch.addEventListener('input', () => renderCategoryOptions(catSearch.value));
-
   document.addEventListener('click', (e) => {
     if (!catRoot.contains(e.target)) {
       catPanel.classList.add('hidden');
+      // Keep displayed text in sync with the actual selected category
+      if (catSearch.value !== state.payload.club.category) {
+        catSearch.value = state.payload.club.category || '';
+      }
     }
   });
   el.querySelector('#f-club-purpose').addEventListener('input', (e) => { state.payload.club.purpose = e.target.value; scheduleAutoSave(); });
@@ -2207,13 +2241,18 @@ function openFileErrorModal(preselectedFile = '') {
         </button>
       </div>
       <form id="file-error-form" class="p-6 space-y-4">
-        <div>
+        <div class="relative" id="err-file-root">
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Which file has the error? *</label>
-          <select id="err-file-select" required class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm">
-            <option value="">Select a file...</option>
-            ${PREVIEW_FILES.map(([, label]) => `<option value="${esc(label)}" ${preselectedFile === label ? 'selected' : ''}>${esc(label)}</option>`).join('')}
-            <option value="Multiple / Other Files">Multiple / Other Files</option>
-          </select>
+          <div class="relative flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
+            <input id="err-file-input" type="text" required autocomplete="off" value="${esc(preselectedFile)}" placeholder="Type to search or select a file..."
+              class="w-full px-3.5 py-2.5 pr-9 text-sm bg-transparent focus:outline-none text-slate-900" />
+            <button type="button" id="err-file-toggle" tabindex="-1" class="absolute right-3 text-slate-400 hover:text-slate-600 transition">
+              ${ICONS.chevronDown}
+            </button>
+          </div>
+          <div id="err-file-panel" class="hidden absolute left-0 right-0 mt-1.5 z-40 bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
+            <div id="err-file-list" class="max-h-48 overflow-y-auto p-1.5 space-y-0.5"></div>
+          </div>
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">What is the error about? *</label>
@@ -2232,9 +2271,66 @@ function openFileErrorModal(preselectedFile = '') {
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   modal.querySelector('#err-modal-close').addEventListener('click', close);
 
+  // Inline searchable file selector inside Report Error modal
+  const allFileLabels = [...PREVIEW_FILES.map(([, l]) => l), 'Multiple / Other Files'];
+  let selectedErrorFile = preselectedFile || '';
+  const errFileRoot = modal.querySelector('#err-file-root');
+  const errFileInput = modal.querySelector('#err-file-input');
+  const errFilePanel = modal.querySelector('#err-file-panel');
+  const errFileList = modal.querySelector('#err-file-list');
+  const errFileToggle = modal.querySelector('#err-file-toggle');
+
+  function renderErrFileOptions(query = '') {
+    const q = query.trim().toLowerCase();
+    const matches = allFileLabels.filter((lbl) => !q || lbl.toLowerCase().includes(q));
+    if (matches.length === 0) {
+      errFileList.innerHTML = `<div class="px-3 py-3 text-center text-xs text-slate-400">No matching files.</div>`;
+      return;
+    }
+    errFileList.innerHTML = matches.map((lbl) => `
+      <button type="button" data-lbl="${esc(lbl)}"
+        class="err-file-opt w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-left transition ${
+          selectedErrorFile === lbl ? 'bg-spartan-50 text-spartan-900' : 'text-slate-700 hover:bg-slate-100'
+        }">
+        <span>${esc(lbl)}</span>
+        ${selectedErrorFile === lbl ? '<span class="text-spartan-700 font-bold">✓</span>' : ''}
+      </button>
+    `).join('');
+    errFileList.querySelectorAll('.err-file-opt').forEach((btn) => {
+      btn.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        selectedErrorFile = btn.dataset.lbl;
+        errFileInput.value = btn.dataset.lbl;
+        errFilePanel.classList.add('hidden');
+      });
+    });
+  }
+
+  errFileInput.addEventListener('focus', () => {
+    renderErrFileOptions(errFileInput.value === selectedErrorFile ? '' : errFileInput.value);
+    errFilePanel.classList.remove('hidden');
+  });
+  errFileInput.addEventListener('input', () => {
+    selectedErrorFile = errFileInput.value;
+    renderErrFileOptions(errFileInput.value);
+    errFilePanel.classList.remove('hidden');
+  });
+  errFileToggle.addEventListener('click', () => {
+    if (errFilePanel.classList.contains('hidden')) {
+      errFileInput.focus();
+      renderErrFileOptions('');
+      errFilePanel.classList.remove('hidden');
+    } else {
+      errFilePanel.classList.add('hidden');
+    }
+  });
+  modal.addEventListener('click', (e) => {
+    if (!errFileRoot.contains(e.target)) errFilePanel.classList.add('hidden');
+  });
+
   modal.querySelector('#file-error-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const fileName = modal.querySelector('#err-file-select').value;
+    const fileName = errFileInput.value.trim();
     const details = modal.querySelector('#err-details-input').value.trim();
     const btn = modal.querySelector('#err-submit-btn');
     btn.disabled = true;
@@ -2539,8 +2635,8 @@ function renderSubmittedView(main) {
       </div>
     </div>
   `;
-  document.getElementById('btn-back-to-app').addEventListener('click', () => { state.view = 'wizard'; state.step = 7; renderApp(); });
-  document.getElementById('btn-go-home').addEventListener('click', () => { state.view = 'home'; renderApp(); });
+  document.getElementById('btn-back-to-app').addEventListener('click', () => { state.view = 'wizard'; state.step = 7; persistActiveSession(); renderApp(); });
+  document.getElementById('btn-go-home').addEventListener('click', () => { clearActiveSession(); state.applicationKey = ''; state.view = 'home'; renderApp(); });
 }
 
 // ============================================================================
@@ -2548,18 +2644,51 @@ function renderSubmittedView(main) {
 // ============================================================================
 async function init() {
   const params = new URLSearchParams(window.location.search);
-  const key = params.get('key');
+  const urlKey = params.get('key');
   const sign = params.get('sign');
 
-  if (key && sign) {
+  let savedSession = null;
+  try {
+    const raw = sessionStorage.getItem(ACTIVE_SESSION_KEY);
+    if (raw) savedSession = JSON.parse(raw);
+  } catch {}
+
+  const keyToLoad = urlKey || savedSession?.applicationKey || '';
+
+  if (keyToLoad) {
+    // Show a clean loading state while restoring the active application
+    const root = document.getElementById('app');
+    if (root) {
+      root.innerHTML = `
+        <div class="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3">
+          <div class="w-10 h-10 rounded-full border-4 border-spartan-100 border-t-spartan-700 animate-spin"></div>
+          <p class="text-sm font-medium text-slate-600">Restoring your application...</p>
+        </div>
+      `;
+    }
     try {
-      const res = await loadApplication(key);
+      const res = await loadApplication(keyToLoad);
       state.applicationKey = res.applicationKey;
+      state.status = res.status || 'Draft';
+      state.driveFolderUrl = res.driveFolderUrl || '';
+      state.lastSavedAt = res.lastUpdated || '';
       state.payload = mergeWithDefaults(res.payload || {});
-      state.signRole = sign;
-      state.view = 'sign';
+      state.showNewKeyBanner = false;
+
+      if (sign) {
+        state.signRole = sign;
+        state.view = 'sign';
+      } else {
+        const restoredStep = savedSession?.applicationKey === res.applicationKey && savedSession?.step
+          ? Number(savedSession.step)
+          : 1;
+        state.step = restoredStep >= 1 && restoredStep <= STEPS.length ? restoredStep : 1;
+        state.view = 'wizard';
+        persistActiveSession();
+      }
     } catch (err) {
-      toast(err.message || 'Could not load signing link.', 'error');
+      clearActiveSession();
+      toast(err.message || 'Could not restore application.', 'error');
       state.view = 'home';
     }
   }
