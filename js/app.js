@@ -2362,7 +2362,7 @@ function renderRemoteSignView(main) {
   const existingSig = state.payload.signatures?.[roleKey];
 
   main.innerHTML = `
-    <div class="max-w-xl mx-auto px-4 py-12 animate-scale-in">
+    <div class="remote-sign-container px-4 py-12 animate-fade-in">
       <div class="modern-card rounded-3xl overflow-hidden shadow-xl">
         <div class="spartan-hero-bg text-white p-7">
           <div class="relative z-10">
@@ -2436,8 +2436,12 @@ function renderRemoteSignView(main) {
     btn.disabled = true;
     btn.textContent = 'Saving Signature...';
     try {
-      state.payload.signatures[roleKey] = { dataUrl, signedAt: new Date().toISOString() };
-      if (isAdvisor) state.payload.advisor.signMethod = 'online';
+      // Refresh latest application from Google Sheets first so concurrent officer signatures never overwrite each other
+      const latest = await loadApplication(state.applicationKey);
+      const merged = mergeWithDefaults(latest.payload || {});
+      merged.signatures[roleKey] = { dataUrl, signedAt: new Date().toISOString() };
+      if (isAdvisor) merged.advisor.signMethod = 'online';
+      state.payload = merged;
       await saveDraft(state.applicationKey, state.payload);
       toast('Signature saved! You can close this page now.', 'success');
       btn.textContent = '✓ Signature Saved Successfully';

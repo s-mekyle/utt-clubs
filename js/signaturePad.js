@@ -1,6 +1,7 @@
 /**
  * Signature Pad (HTML5 Canvas) + Photo Upload with Automatic Background Removal
- * Supports mouse, stylus, touch drawing, and transparent PNG extraction from uploaded signature photos.
+ * - Uses offsetWidth/offsetHeight (immune to CSS scale animations) + live rect scaling
+ * - Exports compact cropped PNGs (~2-4 KB) so all 6 signatures fit comfortably inside Google Sheets
  */
 
 export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = () => {} } = {}) {
@@ -8,8 +9,9 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
   let drawing = false;
   let hasStroke = false;
   let lastPoint = null;
-  let logicalWidth = 420;
+  let logicalWidth = 480;
   let logicalHeight = 164;
+  let pendingImageUrl = null;
 
   function applyCanvasSize(w, h) {
     const dpr = Math.max(window.devicePixelRatio || 1, 2);
@@ -25,25 +27,31 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
   }
 
   function setupCanvas() {
-    const rect = canvas.getBoundingClientRect();
-    applyCanvasSize(rect.width, rect.height);
+    // offsetWidth/offsetHeight are unaffected by CSS transform: scale() animations
+    const w = canvas.offsetWidth || canvas.clientWidth || 480;
+    const h = canvas.offsetHeight || canvas.clientHeight || 164;
+    applyCanvasSize(w, h);
     if (initialDataUrl) {
       drawImageFitted(initialDataUrl);
     }
-    requestAnimationFrame(syncSizeIfEmpty);
+    requestAnimationFrame(syncSize);
   }
 
-  function syncSizeIfEmpty() {
-    if (hasStroke) return;
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.round(rect.width);
-    const h = Math.round(rect.height);
+  function syncSize() {
+    const w = canvas.offsetWidth || canvas.clientWidth;
+    const h = canvas.offsetHeight || canvas.clientHeight;
     if (w > 0 && h > 0 && (Math.abs(w - logicalWidth) > 2 || Math.abs(h - logicalHeight) > 2)) {
+      const saved = hasStroke ? (pendingImageUrl || exportCompactPng()) : null;
       applyCanvasSize(w, h);
+      if (saved) {
+        drawImageFitted(saved);
+      }
     }
   }
 
   function drawImageFitted(dataUrl) {
+    pendingImageUrl = dataUrl;
+    hasStroke = true;
     const img = new Image();
     img.onload = () => {
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
@@ -56,9 +64,60 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
       const x = (logicalWidth - w) / 2;
       const y = (logicalHeight - h) / 2;
       ctx.drawImage(img, x, y, w, h);
-      hasStroke = true;
+      pendingImageUrl = null;
     };
     img.src = dataUrl;
+  }
+
+  /**
+   * Exports a compact, cropped PNG (max 380x120) so signature data stays small (~2-4 KB)
+   * while remaining razor-sharp on PDFs and well under Google Sheets' 50,000-char cell limit.
+   */
+  function exportCompactPng() {
+    if (!hasStroke) return null;
+    if (pendingImageUrl) return pendingImageUrl;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const imgData = ctx.getImageData(0, 0, w, h).data;
+
+    let minX = w;
+    let minY = h;
+    let maxX = 0;
+    let maxY = 0;
+    let found = false;
+
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x += 2) {
+        if (imgData[(y * w + x) * 4 + 3] > 20) {
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+          found = true;
+        }
+      }
+    }
+
+    if (!found) return null;
+
+    const pad = 12;
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const sw = Math.min(w - sx, maxX - minX + pad * 2);
+    const sh = Math.min(h - sy, maxY - minY + pad * 2);
+
+    const maxOutW = 360;
+    const maxOutH = 120;
+    const scale = Math.min(maxOutW / sw, maxOutH / sh, 1);
+    const outW = Math.max(1, Math.round(sw * scale));
+    const outH = Math.max(1, Math.round(sh * scale));
+
+    const out = document.createElement('canvas');
+    out.width = outW;
+    out.height = outH;
+    out.getContext('2d').drawImage(canvas, sx, sy, sw, sh, 0, 0, outW, outH);
+    return out.toDataURL('image/png');
   }
 
   function getPoint(e) {
@@ -75,8 +134,9 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
 
   function start(e) {
     e.preventDefault();
-    syncSizeIfEmpty();
+    syncSize();
     drawing = true;
+    pendingImageUrl = null;
     lastPoint = getPoint(e);
     canvas.parentElement?.classList.add('active');
     ctx.beginPath();
@@ -101,11 +161,17 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
     lastPoint = null;
     canvas.parentElement?.classList.remove('active');
     if (hasStroke) {
-      onChange(canvas.toDataURL('image/png'));
+      onChange(exportCompactPng());
     }
   }
 
   setupCanvas();
+
+  let resizeObserver = null;
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => syncSize());
+    resizeObserver.observe(canvas);
+  }
 
   canvas.addEventListener('mousedown', start);
   canvas.addEventListener('mousemove', move);
@@ -119,6 +185,7 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
     clear() {
       ctx.clearRect(0, 0, logicalWidth, logicalHeight);
       hasStroke = false;
+      pendingImageUrl = null;
       onChange(null);
     },
     setImage(dataUrl) {
@@ -129,9 +196,10 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
       return !hasStroke;
     },
     toDataUrl() {
-      return hasStroke ? canvas.toDataURL('image/png') : null;
+      return exportCompactPng();
     },
     destroy() {
+      resizeObserver?.disconnect();
       canvas.removeEventListener('mousedown', start);
       canvas.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', end);
@@ -144,7 +212,7 @@ export function mountSignaturePad(canvas, { initialDataUrl = null, onChange = ()
 
 /**
  * Removes light/paper background from an uploaded signature photo,
- * preserves dark ink strokes with smooth alpha feathering, and auto-crops to the signature bounds.
+ * preserves dark ink strokes with smooth alpha feathering, and exports a compact cropped PNG.
  */
 export function removeSignatureBackground(file) {
   return new Promise((resolve, reject) => {
@@ -154,7 +222,7 @@ export function removeSignatureBackground(file) {
       const img = new Image();
       img.onerror = () => reject(new Error('Invalid image file.'));
       img.onload = () => {
-        const maxDim = 900;
+        const maxDim = 600;
         const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
         const w = Math.max(1, Math.round(img.width * scale));
         const h = Math.max(1, Math.round(img.height * scale));
@@ -168,7 +236,6 @@ export function removeSignatureBackground(file) {
         const imgData = ctx.getImageData(0, 0, w, h);
         const data = imgData.data;
 
-        // Estimate paper background luminance from the 4 corners
         const cornerOffsets = [
           0,
           (w - 1) * 4,
@@ -209,7 +276,6 @@ export function removeSignatureBackground(file) {
             if (lum >= clearThreshold) {
               data[i + 3] = 0;
             } else {
-              // Smooth alpha feathering for crisp anti-aliased ink
               let alphaFactor = 1;
               if (lum > inkThreshold) {
                 alphaFactor = (clearThreshold - lum) / (clearThreshold - inkThreshold);
@@ -217,7 +283,6 @@ export function removeSignatureBackground(file) {
               const newAlpha = Math.round(a * Math.min(1, Math.max(0, alphaFactor)));
               data[i + 3] = newAlpha;
               if (newAlpha > 25) {
-                // Darken ink slightly so faint pencil/pen scans look crisp on PDFs
                 data[i] = Math.round(r * 0.75);
                 data[i + 1] = Math.round(g * 0.75);
                 data[i + 2] = Math.round(b * 0.75);
@@ -238,16 +303,22 @@ export function removeSignatureBackground(file) {
           return;
         }
 
-        const pad = 10;
+        const pad = 8;
         const cropX = Math.max(0, minX - pad);
         const cropY = Math.max(0, minY - pad);
         const cropW = Math.min(w - cropX, maxX - minX + pad * 2);
         const cropH = Math.min(h - cropY, maxY - minY + pad * 2);
 
+        const maxOutW = 360;
+        const maxOutH = 120;
+        const outScale = Math.min(maxOutW / cropW, maxOutH / cropH, 1);
+        const outW = Math.max(1, Math.round(cropW * outScale));
+        const outH = Math.max(1, Math.round(cropH * outScale));
+
         const cropped = document.createElement('canvas');
-        cropped.width = cropW;
-        cropped.height = cropH;
-        cropped.getContext('2d').drawImage(off, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+        cropped.width = outW;
+        cropped.height = outH;
+        cropped.getContext('2d').drawImage(off, cropX, cropY, cropW, cropH, 0, 0, outW, outH);
         resolve(cropped.toDataURL('image/png'));
       };
       img.src = String(reader.result);
