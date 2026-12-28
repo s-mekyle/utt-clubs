@@ -325,3 +325,11 @@ export async function fetchAcademicEvents() {
   }
   return [];
 }
+
+export async function updateDriveFiles(applicationKey, files) {
+  const key = String(applicationKey || '').trim().toUpperCase();
+  if (isLiveBackend()) {
+    return postToAppsScript({ action: 'updateDriveFiles', applicationKey: key, files });
+  }
+  return { ok: true, skipped: true };
+}

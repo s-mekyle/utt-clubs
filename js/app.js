@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js?v=8';
+import { PORTAL_CONFIG } from './config.js?v=9';
 import {
   isLiveBackend,
   createApplication,
@@ -12,8 +12,9 @@ import {
   submitApplication,
   reportFileError,
   fetchAcademicEvents,
-} from './api.js?v=8';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=8';
+  updateDriveFiles,
+} from './api.js?v=9';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=9';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -27,8 +28,9 @@ import {
   buildEventsBudgetPdf,
   buildSubmissionPacket,
   triggerPdfDownload,
-} from './pdfEngine.js?v=8';
-import { renderAdminView } from './admin.js?v=8';
+  uint8ArrayToBase64,
+} from './pdfEngine.js?v=9';
+import { renderAdminView } from './admin.js?v=9';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -204,6 +206,8 @@ function destroyActivePads() {
 
 // ---------- Global Escape Key Handler for All Modals & Popovers ----------
 function closeTopPopup() {
+  const editModal = document.getElementById('admin-edit-modal');
+  if (editModal) { editModal.remove(); return true; }
   const cpwModal = document.getElementById('admin-changepw-modal');
   if (cpwModal) { cpwModal.remove(); return true; }
   const adminFilesModal = document.getElementById('admin-files-modal');
@@ -2392,7 +2396,7 @@ function openPdfLoadingModal(fileLabel) {
   return () => modal.remove();
 }
 
-async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
+async function openOnlinePdfPreviewModal(bytes, fileLabel, filename, { onEdit = null } = {}) {
   const existing = document.getElementById('pdf-preview-modal');
   if (existing) existing.remove();
 
@@ -2416,9 +2420,15 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
             <button id="preview-zoom-reset" type="button" class="px-2 py-1 rounded-lg hover:bg-white/15 text-[11px] font-mono font-semibold transition min-w-[46px]" title="Reset zoom">100%</button>
             <button id="preview-zoom-in" type="button" class="px-2 py-1 rounded-lg hover:bg-white/15 text-xs font-bold transition" title="Zoom in">+</button>
           </div>
-          <button id="preview-report-err" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
-            Report Error
-          </button>
+          ${onEdit ? `
+            <button id="preview-edit-btn" class="px-3 py-1.5 rounded-xl bg-amberGold-400 hover:bg-amberGold-300 text-spartan-950 text-xs font-bold transition">
+              Edit Fields
+            </button>
+          ` : `
+            <button id="preview-report-err" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold transition">
+              Report Error
+            </button>
+          `}
           <button id="preview-download-btn" class="px-2.5 sm:px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition">
             Download
           </button>
@@ -2446,10 +2456,17 @@ async function openOnlinePdfPreviewModal(bytes, fileLabel, filename) {
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   modal.querySelector('#preview-close-btn').addEventListener('click', close);
   modal.querySelector('#preview-download-btn').addEventListener('click', () => triggerPdfDownload(bytes, filename));
-  modal.querySelector('#preview-report-err').addEventListener('click', () => {
-    close();
-    openFileErrorModal(fileLabel);
-  });
+  if (onEdit) {
+    modal.querySelector('#preview-edit-btn')?.addEventListener('click', () => {
+      close();
+      onEdit();
+    });
+  } else {
+    modal.querySelector('#preview-report-err')?.addEventListener('click', () => {
+      close();
+      openFileErrorModal(fileLabel);
+    });
+  }
 
   document.body.appendChild(modal);
 
@@ -2931,6 +2948,31 @@ function renderRemoteSignView(main) {
       if (isAdvisor) merged.advisor.signMethod = 'online';
       state.payload = merged;
       await saveDraft(state.applicationKey, state.payload);
+
+      // If this club already submitted, automatically overwrite the affected PDF(s) in Google Drive in place
+      if (latest.driveFolderUrl) {
+        btn.textContent = 'Updating Drive PDF...';
+        try {
+          const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
+          const safeName = (state.payload.club?.name || 'Club').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+          const updatedFiles = [];
+          if (isAdvisor) {
+            const b = await buildAdvisorPdf(state.payload, templates.advisor?.base64 || null);
+            updatedFiles.push({ filename: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b) });
+          } else {
+            const b4 = await buildLeaderAgreementPdf(state.payload, templates.leader?.base64 || null);
+            updatedFiles.push({ filename: `04_Student_Leader_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b4) });
+            if (roleKey === 'president') {
+              const b1 = await buildRecognitionPdf(state.payload, templates.recognition?.base64 || null);
+              updatedFiles.push({ filename: `01_Request_for_Recognition_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b1) });
+            }
+          }
+          await updateDriveFiles(state.applicationKey, updatedFiles);
+        } catch (syncErr) {
+          console.warn('Drive PDF auto-update warning:', syncErr);
+        }
+      }
+
       toast('Signature saved! You can close this page now.', 'success');
       btn.textContent = '✓ Signature Saved Successfully';
       btn.classList.remove('bg-spartan-700', 'hover:bg-spartan-800');

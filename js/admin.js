@@ -1,7 +1,7 @@
 /**
  * Admin Tracking Dashboard for Giovann Valentine (Vice President) & Mekyle Sieunarine (Admin)
  */
-import { PORTAL_CONFIG } from './config.js?v=8';
+import { PORTAL_CONFIG } from './config.js?v=9';
 import {
   adminLogin,
   adminListApplications,
@@ -9,9 +9,11 @@ import {
   adminDeleteApplication,
   adminChangePassword,
   loadApplication,
+  saveDraft,
+  updateDriveFiles,
   fetchDriveTemplates,
   isLiveBackend,
-} from './api.js?v=8';
+} from './api.js?v=9';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -23,7 +25,8 @@ import {
   buildCategoryPdf,
   buildConstitutionPdf,
   buildEventsBudgetPdf,
-} from './pdfEngine.js?v=8';
+  uint8ArrayToBase64,
+} from './pdfEngine.js?v=9';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 
@@ -576,35 +579,462 @@ function openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfL
   modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
   modal.querySelector('#admin-files-close').addEventListener('click', close);
 
+  async function previewSpecificPdf(kind, label) {
+    const closeLoader = openPdfLoader ? openPdfLoader(label) : () => {};
+    try {
+      const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
+      const bytes = await generatePdfByKind(kind, p, templates);
+      closeLoader();
+      if (openPdfPreview) {
+        openPdfPreview(bytes, `${club.name || key} | ${label}`, `${kind}_${key}.pdf`, {
+          onEdit: () => openAdminFormEditor(kind, label, fullData, appRow, {
+            toast,
+            onSaved: async () => {
+              // Refresh the Files modal behind and immediately reopen the updated PDF preview
+              openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfLoader });
+              await previewSpecificPdf(kind, label);
+            },
+          }),
+        });
+      }
+    } catch (err) {
+      closeLoader();
+      toast(err.message || 'Could not generate preview PDF.', 'error');
+    }
+  }
+
   modal.querySelectorAll('.admin-preview-pdf').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const kind = btn.dataset.adminPdf;
-      const label = btn.dataset.adminLabel;
       btn.disabled = true;
-      const closeLoader = openPdfLoader ? openPdfLoader(label) : () => {};
-      try {
-        const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
-        let bytes;
-        if (kind === 'recognition') bytes = await buildRecognitionPdf(p, templates.recognition?.base64 || null);
-        else if (kind === 'roster') bytes = await buildRosterPdf(p, templates.roster?.base64 || null);
-        else if (kind === 'advisor') bytes = await buildAdvisorPdf(p, templates.advisor?.base64 || null);
-        else if (kind === 'leader') bytes = await buildLeaderAgreementPdf(p, templates.leader?.base64 || null);
-        else if (kind === 'email') bytes = await buildEmailRequestPdf(p, templates.email?.base64 || null);
-        else if (kind === 'officers') bytes = await buildOfficerUpdatePdf(p, templates.officers?.base64 || null);
-        else if (kind === 'category') bytes = await buildCategoryPdf(p, templates.category?.base64 || null);
-        else if (kind === 'constitution') bytes = await buildConstitutionPdf(p);
-        else if (kind === 'events') bytes = await buildEventsBudgetPdf(p);
-        closeLoader();
-        if (openPdfPreview) {
-          openPdfPreview(bytes, `${club.name || key} | ${label}`, `${kind}_${key}.pdf`);
-        }
-      } catch (err) {
-        closeLoader();
-        toast(err.message || 'Could not generate preview PDF.', 'error');
-      } finally {
-        btn.disabled = false;
-      }
+      await previewSpecificPdf(btn.dataset.adminPdf, btn.dataset.adminLabel);
+      btn.disabled = false;
     });
+  });
+
+  document.body.appendChild(modal);
+}
+
+async function generatePdfByKind(kind, payload, templates = {}) {
+  if (kind === 'recognition') return buildRecognitionPdf(payload, templates.recognition?.base64 || null);
+  if (kind === 'roster') return buildRosterPdf(payload, templates.roster?.base64 || null);
+  if (kind === 'advisor') return buildAdvisorPdf(payload, templates.advisor?.base64 || null);
+  if (kind === 'leader') return buildLeaderAgreementPdf(payload, templates.leader?.base64 || null);
+  if (kind === 'email') return buildEmailRequestPdf(payload, templates.email?.base64 || null);
+  if (kind === 'officers') return buildOfficerUpdatePdf(payload, templates.officers?.base64 || null);
+  if (kind === 'category') return buildCategoryPdf(payload, templates.category?.base64 || null);
+  if (kind === 'constitution') return buildConstitutionPdf(payload);
+  if (kind === 'events') return buildEventsBudgetPdf(payload);
+  throw new Error('Unknown PDF type.');
+}
+
+function getDriveFilenameForKind(kind, clubName) {
+  const safeName = (clubName || 'Club').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+  const map = {
+    recognition: `01_Request_for_Recognition_${safeName}.pdf`,
+    roster: `02_Membership_Roster_${safeName}.pdf`,
+    advisor: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`,
+    leader: `04_Student_Leader_Agreement_${safeName}.pdf`,
+    email: `05_Email_Request_${safeName}.pdf`,
+    officers: `06_Officer_Update_Form_${safeName}.pdf`,
+    category: `06b_Organization_Category_${safeName}.pdf`,
+    constitution: `07_Club_Constitution_${safeName}.pdf`,
+    events: `08_Proposed_Events_and_Budget_${safeName}.pdf`,
+  };
+  return map[kind] || `${kind}_${safeName}.pdf`;
+}
+
+function buildAdminReSignLink(appKey, roleKey) {
+  const url = new URL(window.location.href);
+  url.search = '';
+  url.searchParams.set('key', appKey);
+  url.searchParams.set('sign', roleKey);
+  return url.toString();
+}
+
+function renderReSignRow(appKey, roleKey, roleLabel, personName, isSigned) {
+  const link = buildAdminReSignLink(appKey, roleKey);
+  return `
+    <div class="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="text-xs font-bold text-slate-800">${escapeHtml(roleLabel)}</span>
+          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${isSigned ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+            ${isSigned ? 'Signed' : 'Pending'}
+          </span>
+        </div>
+        ${personName ? `<div class="text-[11px] text-slate-500 truncate">${escapeHtml(personName)}</div>` : ''}
+      </div>
+      <button type="button" data-resign-link="${escapeHtml(link)}"
+        class="admin-copy-resign shrink-0 px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-spartan-600 hover:text-spartan-800 text-xs font-semibold text-slate-700 transition">
+        Copy Re-Sign Link
+      </button>
+    </div>
+  `;
+}
+
+function openAdminFormEditor(kind, label, fullData, appRow, { toast, onSaved }) {
+  const existing = document.getElementById('admin-edit-modal');
+  if (existing) existing.remove();
+
+  const key = fullData.applicationKey || appRow?.applicationKey || '';
+  if (!fullData.payload) fullData.payload = {};
+  const p = fullData.payload;
+  p.club = p.club || {};
+  p.officers = p.officers || {};
+  ['president', 'vicePresident', 'secretary', 'treasurer', 'pro'].forEach((r) => {
+    p.officers[r] = p.officers[r] || { name: '', studentId: '', phone: '', email: '' };
+  });
+  p.advisor = p.advisor || {};
+  p.constitution = p.constitution || {};
+  p.signatures = p.signatures || {};
+  p.members = Array.isArray(p.members) ? p.members : [];
+  p.events = Array.isArray(p.events) ? p.events : [];
+
+  let fieldsHtml = '';
+
+  if (kind === 'recognition') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club / Organisation Name</label>
+        <input id="ae-club-name" type="text" value="${escapeHtml(p.club.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">President / Chairperson Name</label>
+        <input id="ae-pres-name" type="text" value="${escapeHtml(p.officers.president.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club Purpose</label>
+        <textarea id="ae-purpose" rows="3" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm">${escapeHtml(p.club.purpose)}</textarea>
+      </div>
+      <div class="space-y-2">
+        <label class="block text-xs font-semibold text-slate-700">Membership Eligibility</label>
+        <div class="flex gap-4 text-xs">
+          <label class="inline-flex items-center gap-1.5"><input type="radio" name="aeMemType" value="open" ${p.club.membershipType !== 'other' ? 'checked' : ''} class="accent-spartan-700" /> Open to all students</label>
+          <label class="inline-flex items-center gap-1.5"><input type="radio" name="aeMemType" value="other" ${p.club.membershipType === 'other' ? 'checked' : ''} class="accent-spartan-700" /> Other</label>
+        </div>
+        <input id="ae-mem-other" type="text" value="${escapeHtml(p.club.membershipOther)}" placeholder="If Other, specify..." class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm" />
+      </div>
+      <div class="pt-2 border-t border-slate-100 space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Signature Re-Sign Link</div>
+        ${renderReSignRow(key, 'president', 'President / Chairperson', p.officers.president.name, Boolean(p.signatures.president?.dataUrl))}
+      </div>
+    `;
+  } else if (kind === 'roster') {
+    fieldsHtml = `
+      <p class="text-xs text-slate-500">Executive Officers (rows 1 to 5) are synced automatically. Edit additional members below:</p>
+      <div id="ae-roster-rows" class="space-y-2">
+        ${p.members.map((m, idx) => `
+          <div class="grid grid-cols-12 gap-2 items-center ae-member-row">
+            <input data-f="name" type="text" value="${escapeHtml(m.name)}" placeholder="Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+            <input data-f="phone" type="text" value="${escapeHtml(m.phone)}" placeholder="+1 868 xxx-xxxx" class="col-span-3 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-mono" />
+            <input data-f="email" type="text" value="${escapeHtml(m.email)}" placeholder="name@we.utt.edu.tt" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+            <button type="button" class="ae-del-member col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" id="ae-add-member" class="text-xs font-semibold bg-spartan-50 text-spartan-800 border border-spartan-200 px-3 py-1.5 rounded-xl hover:bg-spartan-100 transition">+ Add Member</button>
+    `;
+  } else if (kind === 'advisor') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club / Organisation Name</label>
+        <input id="ae-club-name" type="text" value="${escapeHtml(p.club.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Advisor Full Name</label>
+        <input id="ae-adv-name" type="text" value="${escapeHtml(p.advisor.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Campus Address / Office</label>
+        <input id="ae-adv-campus" type="text" value="${escapeHtml(p.advisor.campusAddress)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div class="grid sm:grid-cols-2 gap-3">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">Phone</label>
+          <input id="ae-adv-phone" type="text" value="${escapeHtml(p.advisor.phone)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-mono" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1">UTT Email</label>
+          <input id="ae-adv-email" type="text" value="${escapeHtml(p.advisor.email)}" placeholder="advisor@utt.edu.tt" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+        </div>
+      </div>
+      <div class="pt-2 border-t border-slate-100 space-y-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Advisor Re-Sign Link</div>
+        ${renderReSignRow(key, 'advisor', 'Faculty / Staff Advisor', p.advisor.name, Boolean(p.signatures.advisor?.dataUrl))}
+      </div>
+    `;
+  } else if (kind === 'leader') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club / Organisation Name</label>
+        <input id="ae-club-name" type="text" value="${escapeHtml(p.club.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div class="space-y-2.5 pt-2">
+        <div class="text-xs font-bold uppercase tracking-wider text-slate-500">Officer Names &amp; Re-Sign Links</div>
+        ${PORTAL_CONFIG.OFFICER_ROLES.map((r) => `
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-bold text-slate-800">${escapeHtml(r.label)}</span>
+                <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${p.signatures[r.key]?.dataUrl ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}">
+                  ${p.signatures[r.key]?.dataUrl ? 'Signed' : 'Pending'}
+                </span>
+              </div>
+              <button type="button" data-resign-link="${escapeHtml(buildAdminReSignLink(key, r.key))}"
+                class="admin-copy-resign px-3 py-1 rounded-xl bg-white border border-slate-300 hover:border-spartan-600 hover:text-spartan-800 text-xs font-semibold text-slate-700 transition">
+                Copy Re-Sign Link
+              </button>
+            </div>
+            <input data-ae-role="${r.key}" type="text" value="${escapeHtml(p.officers[r.key]?.name)}" placeholder="Officer Full Name"
+              class="ae-leader-name modern-input w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm" />
+          </div>
+        `).join('')}
+      </div>
+    `;
+  } else if (kind === 'email') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">First Choice Handle (before @we.utt.edu.tt)</label>
+        <input id="ae-email1" type="text" value="${escapeHtml(p.club.emailChoice1)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-mono" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Second Choice Handle (before @we.utt.edu.tt)</label>
+        <input id="ae-email2" type="text" value="${escapeHtml(p.club.emailChoice2)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm font-mono" />
+      </div>
+    `;
+  } else if (kind === 'officers') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club / Organisation Name</label>
+        <input id="ae-club-name" type="text" value="${escapeHtml(p.club.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div class="space-y-2.5">
+        ${PORTAL_CONFIG.OFFICER_ROLES.map((r) => `
+          <div class="grid grid-cols-12 gap-2 items-center">
+            <div class="col-span-12 sm:col-span-3 text-xs font-bold text-slate-700">${escapeHtml(r.shortLabel)}</div>
+            <input data-ae-off="${r.key}" data-f="name" type="text" value="${escapeHtml(p.officers[r.key]?.name)}" placeholder="Full Name"
+              class="ae-off-inp col-span-7 sm:col-span-5 rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            <input data-ae-off="${r.key}" data-f="studentId" type="text" value="${escapeHtml(p.officers[r.key]?.studentId)}" placeholder="Student ID #"
+              class="ae-off-inp col-span-5 sm:col-span-4 rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono" />
+          </div>
+        `).join('')}
+      </div>
+    `;
+  } else if (kind === 'category') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Club / Organisation Name</label>
+        <input id="ae-club-name" type="text" value="${escapeHtml(p.club.name)}" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm" />
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Organization Category</label>
+        <select id="ae-category" class="modern-input w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm bg-white">
+          <option value="">Select category...</option>
+          ${PORTAL_CONFIG.CLUB_CATEGORIES.map((cat) => `<option value="${escapeHtml(cat)}" ${p.club.category === cat ? 'selected' : ''}>${escapeHtml(cat)}</option>`).join('')}
+        </select>
+      </div>
+    `;
+  } else if (kind === 'constitution') {
+    fieldsHtml = `
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Preamble</label>
+        <textarea id="ae-con-preamble" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.preamble)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 3: Membership Criteria</label>
+        <textarea id="ae-con-membership" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.membershipCriteria)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 4: Meetings &amp; Voting</label>
+        <textarea id="ae-con-meetings" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.meetings)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 5: Officers &amp; Terms</label>
+        <textarea id="ae-con-officers" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.officers)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 6: Elections &amp; Removal</label>
+        <textarea id="ae-con-elections" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.elections)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Articles 7 &amp; 8: Committees &amp; By-Laws</label>
+        <textarea id="ae-con-committees" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.committees)}</textarea>
+      </div>
+      <div>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Articles 9 &amp; 10: Amendments &amp; Ratification</label>
+        <textarea id="ae-con-amendments" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.amendments)}</textarea>
+      </div>
+    `;
+  } else if (kind === 'events') {
+    fieldsHtml = `
+      <div id="ae-events-rows" class="space-y-2">
+        ${p.events.map((ev) => `
+          <div class="grid grid-cols-12 gap-2 items-center ae-event-row">
+            <input data-f="title" type="text" value="${escapeHtml(ev.title)}" placeholder="Event Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+            <input data-f="date" type="date" value="${escapeHtml(ev.date)}" class="col-span-3 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
+            <input data-f="description" type="text" value="${escapeHtml(ev.description)}" placeholder="Description" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
+            <input data-f="cost" type="text" value="${escapeHtml(ev.cost)}" placeholder="TTD $" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs font-mono" />
+            <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+          </div>
+        `).join('')}
+      </div>
+      <button type="button" id="ae-add-event" class="text-xs font-semibold bg-spartan-50 text-spartan-800 border border-spartan-200 px-3 py-1.5 rounded-xl hover:bg-spartan-100 transition">+ Add Event</button>
+    `;
+  }
+
+  const modal = document.createElement('div');
+  modal.id = 'admin-edit-modal';
+  modal.className = 'fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 animate-fade-in';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl max-h-[88vh] flex flex-col overflow-hidden animate-scale-in">
+      <div class="spartan-hero-bg text-white px-6 py-4 flex items-center justify-between gap-3">
+        <div>
+          <p class="text-[11px] uppercase tracking-widest text-spartan-200 font-semibold">Edit Form Fields · ${escapeHtml(key)}</p>
+          <h3 class="font-display text-lg font-bold mt-0.5">${escapeHtml(label)}</h3>
+        </div>
+        <button id="ae-close-btn" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition">Cancel</button>
+      </div>
+      <form id="ae-form" class="flex-1 overflow-y-auto p-6 space-y-4">
+        ${fieldsHtml}
+      </form>
+      <div class="px-6 py-4 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-3">
+        <span class="text-[11px] text-slate-500">${fullData.driveFolderUrl ? 'Updates Sheet & overwrites PDF in Drive' : 'Updates Google Sheet draft'}</span>
+        <button type="submit" form="ae-form" id="ae-save-btn"
+          class="btn-primary px-5 py-2.5 rounded-xl bg-spartan-700 hover:bg-spartan-800 text-white font-display font-bold text-xs">
+          Save &amp; Refresh Preview
+        </button>
+      </div>
+    </div>
+  `;
+
+  const close = () => modal.remove();
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  modal.querySelector('#ae-close-btn').addEventListener('click', close);
+
+  // Copy Re-Sign Link buttons
+  modal.querySelectorAll('.admin-copy-resign').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      navigator.clipboard.writeText(btn.dataset.resignLink);
+      toast('Re-sign link copied! Send it to the signer.', 'success');
+    });
+  });
+
+  // Dynamic Roster add/delete
+  modal.querySelector('#ae-add-member')?.addEventListener('click', () => {
+    const wrap = modal.querySelector('#ae-roster-rows');
+    const row = document.createElement('div');
+    row.className = 'grid grid-cols-12 gap-2 items-center ae-member-row';
+    row.innerHTML = `
+      <input data-f="name" type="text" placeholder="Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+      <input data-f="phone" type="text" placeholder="+1 868 xxx-xxxx" class="col-span-3 rounded-xl border border-slate-200 px-2.5 py-2 text-xs font-mono" />
+      <input data-f="email" type="text" placeholder="name@we.utt.edu.tt" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+      <button type="button" class="ae-del-member col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+    `;
+    row.querySelector('.ae-del-member').addEventListener('click', () => row.remove());
+    wrap.appendChild(row);
+  });
+  modal.querySelectorAll('.ae-del-member').forEach((b) => b.addEventListener('click', () => b.closest('.ae-member-row').remove()));
+
+  // Dynamic Events add/delete
+  modal.querySelector('#ae-add-event')?.addEventListener('click', () => {
+    const wrap = modal.querySelector('#ae-events-rows');
+    const row = document.createElement('div');
+    row.className = 'grid grid-cols-12 gap-2 items-center ae-event-row';
+    row.innerHTML = `
+      <input data-f="title" type="text" placeholder="Event Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
+      <input data-f="date" type="date" class="col-span-3 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
+      <input data-f="description" type="text" placeholder="Description" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
+      <input data-f="cost" type="text" placeholder="TTD $" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs font-mono" />
+      <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+    `;
+    row.querySelector('.ae-del-event').addEventListener('click', () => row.remove());
+    wrap.appendChild(row);
+  });
+  modal.querySelectorAll('.ae-del-event').forEach((b) => b.addEventListener('click', () => b.closest('.ae-event-row').remove()));
+
+  modal.querySelector('#ae-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const saveBtn = modal.querySelector('#ae-save-btn');
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+
+    // Collect edited values back into payload
+    if (kind === 'recognition') {
+      p.club.name = modal.querySelector('#ae-club-name').value.trim();
+      p.officers.president.name = modal.querySelector('#ae-pres-name').value.trim();
+      p.club.purpose = modal.querySelector('#ae-purpose').value.trim();
+      p.club.membershipType = modal.querySelector('input[name="aeMemType"]:checked')?.value || 'open';
+      p.club.membershipOther = modal.querySelector('#ae-mem-other').value.trim();
+    } else if (kind === 'roster') {
+      p.members = Array.from(modal.querySelectorAll('.ae-member-row')).map((row) => ({
+        name: row.querySelector('[data-f="name"]').value.trim(),
+        phone: row.querySelector('[data-f="phone"]').value.trim(),
+        email: row.querySelector('[data-f="email"]').value.trim(),
+      }));
+    } else if (kind === 'advisor') {
+      p.club.name = modal.querySelector('#ae-club-name').value.trim();
+      p.advisor.name = modal.querySelector('#ae-adv-name').value.trim();
+      p.advisor.campusAddress = modal.querySelector('#ae-adv-campus').value.trim();
+      p.advisor.phone = modal.querySelector('#ae-adv-phone').value.trim();
+      p.advisor.email = modal.querySelector('#ae-adv-email').value.trim();
+    } else if (kind === 'leader') {
+      p.club.name = modal.querySelector('#ae-club-name').value.trim();
+      modal.querySelectorAll('.ae-leader-name').forEach((inp) => {
+        p.officers[inp.dataset.aeRole].name = inp.value.trim();
+      });
+    } else if (kind === 'email') {
+      p.club.emailChoice1 = modal.querySelector('#ae-email1').value.trim().replace(/@.*/, '');
+      p.club.emailChoice2 = modal.querySelector('#ae-email2').value.trim().replace(/@.*/, '');
+    } else if (kind === 'officers') {
+      p.club.name = modal.querySelector('#ae-club-name').value.trim();
+      modal.querySelectorAll('.ae-off-inp').forEach((inp) => {
+        p.officers[inp.dataset.aeOff][inp.dataset.f] = inp.value.trim();
+      });
+    } else if (kind === 'category') {
+      p.club.name = modal.querySelector('#ae-club-name').value.trim();
+      p.club.category = modal.querySelector('#ae-category').value;
+    } else if (kind === 'constitution') {
+      p.constitution.mode = 'builder';
+      p.constitution.preamble = modal.querySelector('#ae-con-preamble').value.trim();
+      p.constitution.membershipCriteria = modal.querySelector('#ae-con-membership').value.trim();
+      p.constitution.meetings = modal.querySelector('#ae-con-meetings').value.trim();
+      p.constitution.officers = modal.querySelector('#ae-con-officers').value.trim();
+      p.constitution.elections = modal.querySelector('#ae-con-elections').value.trim();
+      p.constitution.committees = modal.querySelector('#ae-con-committees').value.trim();
+      p.constitution.amendments = modal.querySelector('#ae-con-amendments').value.trim();
+    } else if (kind === 'events') {
+      p.eventsMode = 'builder';
+      p.events = Array.from(modal.querySelectorAll('.ae-event-row')).map((row) => ({
+        title: row.querySelector('[data-f="title"]').value.trim(),
+        date: row.querySelector('[data-f="date"]').value.trim(),
+        description: row.querySelector('[data-f="description"]').value.trim(),
+        cost: row.querySelector('[data-f="cost"]').value.replace(/[^0-9.]/g, ''),
+      }));
+    }
+
+    try {
+      await saveDraft(key, p);
+
+      // If already submitted, auto-overwrite just this updated PDF in their Google Drive folder
+      if (fullData.driveFolderUrl || appRow?.driveFolderUrl) {
+        saveBtn.textContent = 'Updating Drive PDF...';
+        const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
+        const bytes = await generatePdfByKind(kind, p, templates);
+        await updateDriveFiles(key, [{
+          filename: getDriveFilenameForKind(kind, p.club.name),
+          mimeType: 'application/pdf',
+          base64: uint8ArrayToBase64(bytes),
+        }]);
+      }
+
+      close();
+      toast('Saved! Refreshing preview...', 'success');
+      if (onSaved) await onSaved();
+    } catch (err) {
+      toast(err.message || 'Could not save changes.', 'error');
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save & Refresh Preview';
+    }
   });
 
   document.body.appendChild(modal);
