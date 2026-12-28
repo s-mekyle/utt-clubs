@@ -1061,14 +1061,6 @@ function renderWizard(main) {
                 </button>
                 <button id="banner-dismiss" class="px-3.5 py-2.5 rounded-xl text-xs font-semibold text-amber-900 hover:bg-amber-100/80 transition">I've Saved It ✓</button>
               </div>
-              <p class="text-xs text-amber-900/90 mt-3 flex flex-wrap items-center gap-2">
-                <span>Lost your key later?</span>
-                ${simpleWhatsappButtonHtml(
-                  PORTAL_CONFIG.CONTACTS.giovann,
-                  'WhatsApp Support',
-                  'Hi Giovann, I forgot my Application Key for my UTT club recognition application. My club name is: '
-                )}
-              </p>
             </div>
           </div>
         </div>
