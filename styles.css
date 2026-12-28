@@ -144,6 +144,14 @@ html {
   z-index: 2;
 }
 
+/* Remote Signing Container (Explicit width so canvas never measures pre-Tailwind full viewport width) */
+.remote-sign-container {
+  width: 100%;
+  max-width: 36rem;
+  margin-left: auto;
+  margin-right: auto;
+}
+
 /* Signature Canvas */
 .sig-canvas-wrap {
   position: relative;
