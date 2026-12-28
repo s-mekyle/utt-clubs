@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js?v=5';
+import { PORTAL_CONFIG } from './config.js?v=7';
 import {
   isLiveBackend,
   createApplication,
@@ -11,8 +11,8 @@ import {
   fetchDriveTemplates,
   submitApplication,
   reportFileError,
-} from './api.js?v=5';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=5';
+} from './api.js?v=7';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=7';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -26,8 +26,8 @@ import {
   buildEventsBudgetPdf,
   buildSubmissionPacket,
   triggerPdfDownload,
-} from './pdfEngine.js?v=5';
-import { renderAdminView } from './admin.js?v=5';
+} from './pdfEngine.js?v=7';
+import { renderAdminView } from './admin.js?v=7';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -203,6 +203,10 @@ function destroyActivePads() {
 
 // ---------- Global Escape Key Handler for All Modals & Popovers ----------
 function closeTopPopup() {
+  const cpwModal = document.getElementById('admin-changepw-modal');
+  if (cpwModal) { cpwModal.remove(); return true; }
+  const adminFilesModal = document.getElementById('admin-files-modal');
+  if (adminFilesModal) { adminFilesModal.remove(); return true; }
   const confirmModal = document.getElementById('admin-confirm-modal');
   if (confirmModal) { confirmModal.remove(); return true; }
   const catMenu = document.getElementById('cat-dropdown-panel');
@@ -347,6 +351,27 @@ function openCustomDatePicker(currentIso, onSelect) {
 
   renderCalendar();
   document.body.appendChild(backdrop);
+}
+
+// ---------- Domain-Locked UTT Email Helpers ----------
+function stripEmailDomain(email) {
+  return String(email || '').trim().replace(/@.*$/, '');
+}
+
+function buildDomainEmail(handle, domain) {
+  const clean = stripEmailDomain(handle);
+  return clean ? `${clean}@${domain}` : '';
+}
+
+function renderDomainEmailInput({ id = '', attrs = '', value = '', domain = 'we.utt.edu.tt', placeholder = 'username', inputClass = '' }) {
+  const handle = stripEmailDomain(value);
+  return `
+    <div class="flex rounded-xl border border-slate-200 bg-white overflow-hidden focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
+      <input ${id ? `id="${id}"` : ''} ${attrs} type="text" autocomplete="off" value="${esc(handle)}" placeholder="${esc(placeholder)}"
+        class="${inputClass} flex-1 min-w-0 px-3 py-2.5 text-sm bg-transparent focus:outline-none text-slate-900" />
+      <span class="bg-slate-100 text-slate-600 px-2.5 py-2.5 text-[11px] font-mono border-l border-slate-200 flex items-center shrink-0">@${domain}</span>
+    </div>
+  `;
 }
 
 // ---------- Phone Mask Helpers (+1 868 xxx-xxxx) ----------
@@ -826,6 +851,8 @@ function renderApp() {
         state.adminSession = s;
         renderApp();
       },
+      openPdfPreview: openOnlinePdfPreviewModal,
+      openPdfLoader: openPdfLoadingModal,
     });
   }
 }
@@ -1396,7 +1423,7 @@ function renderStep2Officers(el) {
                 </div>
                 <div>
                   <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Student ID #</label>
-                  <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Numbers only"
+                  <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Student ID #"
                     class="officer-id-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono" />
                 </div>
                 <div>
@@ -1408,8 +1435,13 @@ function renderStep2Officers(el) {
                 </div>
                 <div>
                   <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Email</label>
-                  <input data-role="${role.key}" data-field="email" type="email" value="${esc(o.email)}" placeholder="name@we.utt.edu.tt"
-                    class="officer-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                  ${renderDomainEmailInput({
+                    attrs: `data-role="${role.key}"`,
+                    value: o.email,
+                    domain: 'we.utt.edu.tt',
+                    placeholder: 'first.last',
+                    inputClass: 'officer-email-input',
+                  })}
                 </div>
               </div>
             </div>
@@ -1434,6 +1466,15 @@ function renderStep2Officers(el) {
     });
   });
 
+  el.querySelectorAll('.officer-email-input').forEach((inp) => {
+    inp.addEventListener('input', (e) => {
+      const clean = stripEmailDomain(e.target.value);
+      if (e.target.value !== clean) e.target.value = clean;
+      state.payload.officers[e.target.dataset.role].email = buildDomainEmail(clean, 'we.utt.edu.tt');
+      scheduleAutoSave();
+    });
+  });
+
   wireNumericInputs(el, {
     selector: '.officer-id-input',
     allowDecimal: false,
@@ -1441,6 +1482,15 @@ function renderStep2Officers(el) {
       state.payload.officers[inp.dataset.role].studentId = val;
       scheduleAutoSave();
     },
+  });
+
+  el.querySelectorAll('.member-email-inp').forEach((inp) => {
+    inp.addEventListener('input', (e) => {
+      const clean = stripEmailDomain(e.target.value);
+      if (e.target.value !== clean) e.target.value = clean;
+      state.payload.members[Number(e.target.dataset.idx)].email = buildDomainEmail(clean, 'we.utt.edu.tt');
+      scheduleAutoSave();
+    });
   });
 
   wireMaskedPhoneInputs(el, (inp, val) => {
@@ -1518,8 +1568,15 @@ function renderStep3Roster(el) {
                   value: m.phone,
                 })}
               </div>
-              <input data-idx="${idx}" data-field="email" type="email" value="${esc(m.email)}" placeholder="name@we.utt.edu.tt"
-                class="member-inp modern-input col-span-5 sm:col-span-3 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+              <div class="col-span-5 sm:col-span-3">
+                ${renderDomainEmailInput({
+                  attrs: `data-idx="${idx}"`,
+                  value: m.email,
+                  domain: 'we.utt.edu.tt',
+                  placeholder: 'first.last',
+                  inputClass: 'member-email-inp',
+                })}
+              </div>
               <button data-del="${idx}" class="member-del col-span-1 text-xs text-rose-600 hover:bg-rose-50 py-2.5 rounded-xl font-semibold transition">✕</button>
             </div>
           `).join('')}
@@ -1542,6 +1599,15 @@ function renderStep3Roster(el) {
       const idx = Number(e.target.dataset.idx);
       state.payload.members[idx][e.target.dataset.field] = e.target.value;
       updateRosterCounter();
+      scheduleAutoSave();
+    });
+  });
+
+  el.querySelectorAll('.member-email-inp').forEach((inp) => {
+    inp.addEventListener('input', (e) => {
+      const clean = stripEmailDomain(e.target.value);
+      if (e.target.value !== clean) e.target.value = clean;
+      state.payload.members[Number(e.target.dataset.idx)].email = buildDomainEmail(clean, 'we.utt.edu.tt');
       scheduleAutoSave();
     });
   });
@@ -1606,8 +1672,13 @@ function renderStep4Advisor(el) {
         </div>
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">UTT Email (Optional)</label>
-          <input id="f-adv-email" type="email" value="${esc(a.email)}" placeholder="advisor@utt.edu.tt"
-            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm" />
+          ${renderDomainEmailInput({
+            id: 'f-adv-email',
+            value: a.email,
+            domain: 'utt.edu.tt',
+            placeholder: 'first.last',
+            inputClass: 'py-3',
+          })}
         </div>
       </div>
 
@@ -1683,7 +1754,12 @@ function renderStep4Advisor(el) {
 
   el.querySelector('#f-adv-name').addEventListener('input', (e) => { state.payload.advisor.name = e.target.value; scheduleAutoSave(); });
   el.querySelector('#f-adv-campus').addEventListener('input', (e) => { state.payload.advisor.campusAddress = e.target.value; scheduleAutoSave(); });
-  el.querySelector('#f-adv-email').addEventListener('input', (e) => { state.payload.advisor.email = e.target.value; scheduleAutoSave(); });
+  el.querySelector('#f-adv-email').addEventListener('input', (e) => {
+    const clean = stripEmailDomain(e.target.value);
+    if (e.target.value !== clean) e.target.value = clean;
+    state.payload.advisor.email = buildDomainEmail(clean, 'utt.edu.tt');
+    scheduleAutoSave();
+  });
 
   wireMaskedPhoneInputs(el, (_inp, val) => {
     state.payload.advisor.phone = val;
@@ -1945,6 +2021,15 @@ function renderStep5ConstitutionEvents(el) {
   });
 
   // Numeric-only cost fields + 2-second debounced total update with pop animation
+  el.querySelectorAll('.officer-email-input').forEach((inp) => {
+    inp.addEventListener('input', (e) => {
+      const clean = stripEmailDomain(e.target.value);
+      if (e.target.value !== clean) e.target.value = clean;
+      state.payload.officers[e.target.dataset.role].email = buildDomainEmail(clean, 'we.utt.edu.tt');
+      scheduleAutoSave();
+    });
+  });
+
   wireNumericInputs(el, {
     selector: '.ev-cost-inp',
     allowDecimal: true,

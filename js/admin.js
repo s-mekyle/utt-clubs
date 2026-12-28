@@ -1,8 +1,29 @@
 /**
  * Admin Tracking Dashboard for Giovann Valentine (Vice President) & Mekyle Sieunarine (Admin)
  */
-import { PORTAL_CONFIG } from './config.js';
-import { adminLogin, adminListApplications, adminUpdateApplication, adminDeleteApplication, isLiveBackend } from './api.js';
+import { PORTAL_CONFIG } from './config.js?v=7';
+import {
+  adminLogin,
+  adminListApplications,
+  adminUpdateApplication,
+  adminDeleteApplication,
+  adminChangePassword,
+  loadApplication,
+  fetchDriveTemplates,
+  isLiveBackend,
+} from './api.js?v=7';
+import {
+  buildFullRoster,
+  buildRecognitionPdf,
+  buildRosterPdf,
+  buildAdvisorPdf,
+  buildLeaderAgreementPdf,
+  buildEmailRequestPdf,
+  buildOfficerUpdatePdf,
+  buildCategoryPdf,
+  buildConstitutionPdf,
+  buildEventsBudgetPdf,
+} from './pdfEngine.js?v=7';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 
@@ -31,15 +52,15 @@ function formatShortDate(iso) {
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-export function renderAdminView(container, { onExit, toast, adminSession, setAdminSession }) {
+export function renderAdminView(container, { onExit, toast, adminSession, setAdminSession, openPdfPreview, openPdfLoader }) {
   if (!adminSession) {
-    renderAdminLogin(container, { onExit, toast, setAdminSession });
+    renderAdminLogin(container, { onExit, toast, setAdminSession, openPdfPreview, openPdfLoader });
     return;
   }
-  renderAdminDashboard(container, { onExit, toast, adminSession, setAdminSession });
+  renderAdminDashboard(container, { onExit, toast, adminSession, setAdminSession, openPdfPreview, openPdfLoader });
 }
 
-function renderAdminLogin(container, { onExit, toast, setAdminSession }) {
+function renderAdminLogin(container, { onExit, toast, setAdminSession, openPdfPreview, openPdfLoader }) {
   container.innerHTML = `
     <div class="max-w-md mx-auto py-14 px-4 animate-scale-in">
       <div class="modern-card rounded-3xl overflow-hidden shadow-xl">
@@ -87,7 +108,7 @@ function renderAdminLogin(container, { onExit, toast, setAdminSession }) {
       const res = await adminLogin(username, passcode);
       setAdminSession({ ...res.admin, passcode });
       toast(`Welcome back, ${res.admin.displayName}!`, 'success');
-      renderAdminDashboard(container, { onExit, toast, adminSession: { ...res.admin, passcode }, setAdminSession });
+      renderAdminDashboard(container, { onExit, toast, adminSession: { ...res.admin, passcode }, setAdminSession, openPdfPreview, openPdfLoader });
     } catch (err) {
       errEl.textContent = err.message || 'Login failed.';
       errEl.classList.remove('hidden');
@@ -97,7 +118,7 @@ function renderAdminLogin(container, { onExit, toast, setAdminSession }) {
   });
 }
 
-async function renderAdminDashboard(container, { onExit, toast, adminSession, setAdminSession }) {
+async function renderAdminDashboard(container, { onExit, toast, adminSession, setAdminSession, openPdfPreview, openPdfLoader }) {
   let applications = [];
   let filterStatus = 'All';
   let searchQuery = '';
@@ -116,18 +137,24 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
           <h1 class="font-display text-3xl font-bold text-slate-900 mt-1.5">Club Recognition Tracker</h1>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <a href="${PORTAL_CONFIG.GOOGLE_SHEET_URL}" target="_blank" rel="noopener"
-            class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
-            Google Sheet ↗
-          </a>
-          <a href="${PORTAL_CONFIG.TEMPLATES_FOLDER_URL}" target="_blank" rel="noopener"
-            class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
-            Templates Folder ↗
-          </a>
+          ${String(adminSession.username || '').toLowerCase() !== 'giovann' ? `
+            <a href="${PORTAL_CONFIG.GOOGLE_SHEET_URL}" target="_blank" rel="noopener"
+              class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
+              Google Sheet ↗
+            </a>
+            <a href="${PORTAL_CONFIG.TEMPLATES_FOLDER_URL}" target="_blank" rel="noopener"
+              class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
+              Templates Folder ↗
+            </a>
+          ` : ''}
           <a href="${PORTAL_CONFIG.SUBMISSIONS_FOLDER_URL}" target="_blank" rel="noopener"
             class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
             Submissions ↗
           </a>
+          <button id="admin-change-pw-btn"
+            class="inline-flex items-center gap-1.5 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-700 text-slate-700 px-3.5 py-2.5 rounded-xl transition shadow-sm">
+            Change Passcode
+          </button>
           <button id="admin-refresh-btn"
             class="btn-primary inline-flex items-center gap-1.5 text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-4 py-2.5 rounded-xl">
             Refresh
@@ -157,6 +184,10 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
   container.querySelector('#admin-logout-btn').addEventListener('click', () => {
     setAdminSession(null);
     onExit();
+  });
+
+  container.querySelector('#admin-change-pw-btn').addEventListener('click', () => {
+    openChangePasswordModal(adminSession, { toast, setAdminSession });
   });
 
   async function loadData() {
@@ -277,13 +308,16 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
                   placeholder="Add internal review note..." value="${escapeHtml(a.adminNotes)}" />
               </td>
               <td class="py-4 px-5 text-right whitespace-nowrap">
-                <div class="inline-flex items-center gap-2 justify-end">
+                <div class="inline-flex items-center gap-1.5 justify-end">
+                  <button class="admin-files-btn text-xs font-semibold bg-spartan-50 hover:bg-spartan-100 text-spartan-800 border border-spartan-200 px-2.5 py-1.5 rounded-xl transition" title="Quick access files & completion status">
+                    Files
+                  </button>
                   ${a.driveFolderUrl
                     ? `<a href="${escapeHtml(a.driveFolderUrl)}" target="_blank" rel="noopener"
-                        class="inline-flex items-center gap-1 text-xs font-semibold bg-amberGold-500/15 hover:bg-amberGold-500/25 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-xl transition">
+                        class="inline-flex items-center gap-1 text-xs font-semibold bg-amberGold-500/15 hover:bg-amberGold-500/25 text-amber-900 border border-amber-300 px-2.5 py-1.5 rounded-xl transition">
                         Drive ↗
                       </a>`
-                    : `<span class="text-xs text-slate-400">Draft</span>`}
+                    : ''}
                   <button class="admin-delete-row text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-2.5 py-1.5 rounded-xl transition" title="Remove application">
                     Remove
                   </button>
@@ -317,6 +351,25 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
         } finally {
           btn.disabled = false;
           btn.textContent = 'Save';
+        }
+      });
+    });
+
+    wrap.querySelectorAll('.admin-files-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const tr = btn.closest('tr');
+        const key = tr.dataset.rowKey;
+        const appRow = applications.find((x) => x.applicationKey === key);
+        btn.disabled = true;
+        btn.textContent = '...';
+        try {
+          const full = await loadApplication(key);
+          openAdminFilesModal(full, appRow, { toast, openPdfPreview, openPdfLoader });
+        } catch (err) {
+          toast(err.message || 'Could not load application files.', 'error');
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Files';
         }
       });
     });
@@ -376,4 +429,262 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
   });
 
   await loadData();
+}
+
+function openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfLoader }) {
+  const existing = document.getElementById('admin-files-modal');
+  if (existing) existing.remove();
+
+  const p = fullData.payload || {};
+  const club = p.club || {};
+  const officers = p.officers || {};
+  const advisor = p.advisor || {};
+  const sigs = p.signatures || {};
+  const con = p.constitution || {};
+
+  const officerRoles = ['president', 'vicePresident', 'secretary', 'treasurer', 'pro'];
+  const filledOfficers = officerRoles.filter((r) => {
+    const o = officers[r] || {};
+    return o.name?.trim() && o.studentId?.trim() && o.phone?.trim() && o.email?.trim();
+  }).length;
+  const signedOfficers = officerRoles.filter((r) => Boolean(sigs[r]?.dataUrl)).length;
+  const rosterCount = buildFullRoster(p).length;
+
+  const advisorInfoOk = Boolean(advisor.name?.trim() && advisor.campusAddress?.trim() && advisor.phone?.trim());
+  const advisorSignOk = advisor.signMethod === 'paper' ? true : Boolean(sigs.advisor?.dataUrl);
+  const conOk = con.mode === 'upload'
+    ? Boolean(con.uploadedFile?.base64)
+    : Boolean(con.preamble?.trim() && con.meetings?.trim() && con.elections?.trim());
+  const eventsOk = p.eventsMode === 'upload'
+    ? Boolean(p.eventsUploadedFile?.base64)
+    : (p.events || []).some((e) => e?.title?.trim());
+
+  const fileStatuses = [
+    {
+      id: 'recognition',
+      label: '01. Request for Recognition',
+      done: Boolean(club.name?.trim() && club.purpose?.trim() && sigs.president?.dataUrl),
+      detail: club.name?.trim() ? (sigs.president?.dataUrl ? 'Club info & President signed' : 'Missing President signature') : 'Missing club name / purpose',
+    },
+    {
+      id: 'roster',
+      label: '02. Membership Roster',
+      done: rosterCount >= 10,
+      detail: `${rosterCount} / 10 minimum members`,
+    },
+    {
+      id: 'advisor',
+      label: '03. Advisor Letter of Agreement',
+      done: advisorInfoOk && advisorSignOk,
+      detail: !advisorInfoOk
+        ? 'Advisor details incomplete'
+        : (advisor.signMethod === 'paper' ? (advisor.paperScan ? 'Paper scan uploaded' : 'Print & sign on paper') : (sigs.advisor?.dataUrl ? 'Signed online' : 'Awaiting online signature')),
+    },
+    {
+      id: 'leader',
+      label: '04. Student Leader Agreement',
+      done: signedOfficers === 5,
+      detail: `${signedOfficers} / 5 officer signatures`,
+    },
+    {
+      id: 'email',
+      label: '05. Email Request',
+      done: Boolean(club.emailChoice1?.trim()),
+      detail: club.emailChoice1?.trim() ? `${club.emailChoice1}@we.utt.edu.tt` : 'No email choice entered',
+    },
+    {
+      id: 'officers',
+      label: '06. Officer Update Form',
+      done: filledOfficers === 5 && Boolean(p.gpaConfirmed),
+      detail: `${filledOfficers} / 5 officers filled${p.gpaConfirmed ? ' · GPA confirmed' : ' · GPA unconfirmed'}`,
+    },
+    {
+      id: 'category',
+      label: '06b. Organization Category',
+      done: Boolean(club.category),
+      detail: club.category || 'Category not selected',
+    },
+    {
+      id: 'constitution',
+      label: '07. Club Constitution',
+      done: conOk,
+      detail: con.mode === 'upload'
+        ? (con.uploadedFile ? `Uploaded: ${con.uploadedFile.name}` : 'No file uploaded')
+        : (conOk ? 'Built in portal' : 'Preamble / sections incomplete'),
+    },
+    {
+      id: 'events',
+      label: '08. Proposed Events & Budget',
+      done: eventsOk,
+      detail: p.eventsMode === 'upload'
+        ? (p.eventsUploadedFile ? `Uploaded: ${p.eventsUploadedFile.name}` : 'No file uploaded')
+        : `${(p.events || []).filter((e) => e?.title?.trim()).length} event(s) listed`,
+    },
+  ];
+
+  const completedCount = fileStatuses.filter((f) => f.done).length;
+  const key = fullData.applicationKey || appRow?.applicationKey || '';
+  const driveUrl = fullData.driveFolderUrl || appRow?.driveFolderUrl || '';
+
+  const modal = document.createElement('div');
+  modal.id = 'admin-files-modal';
+  modal.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 animate-fade-in';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden animate-scale-in">
+      <div class="spartan-hero-bg text-white px-6 py-5 flex items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-xs bg-white/15 px-2.5 py-0.5 rounded-lg font-bold text-amberGold-300">${escapeHtml(key)}</span>
+            <span class="text-xs text-spartan-200 font-semibold">${completedCount}/${fileStatuses.length} Files Complete</span>
+          </div>
+          <h3 class="font-display text-xl font-bold mt-1">${escapeHtml(club.name || appRow?.clubName || '(Untitled Club)')}</h3>
+        </div>
+        <div class="flex items-center gap-2">
+          ${driveUrl ? `<a href="${escapeHtml(driveUrl)}" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-xl bg-amberGold-400 hover:bg-amberGold-300 text-spartan-950 text-xs font-bold transition">Drive Folder ↗</a>` : ''}
+          <button id="admin-files-close" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition">Close</button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto p-5 divide-y divide-slate-100">
+        ${fileStatuses.map((f) => `
+          <div class="py-3 flex items-center justify-between gap-3">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="mt-0.5 w-5 h-5 rounded-full shrink-0 flex items-center justify-center text-[11px] font-bold ${f.done ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-800'}">
+                ${f.done ? '✓' : '·'}
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="font-display font-bold text-sm text-slate-900">${escapeHtml(f.label)}</span>
+                  <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${f.done ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}">
+                    ${f.done ? 'Completed' : 'Pending'}
+                  </span>
+                </div>
+                <div class="text-xs text-slate-500 mt-0.5 truncate">${escapeHtml(f.detail)}</div>
+              </div>
+            </div>
+            <button data-admin-pdf="${f.id}" data-admin-label="${escapeHtml(f.label)}"
+              class="admin-preview-pdf shrink-0 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:border-spartan-500 hover:text-spartan-800 text-xs font-semibold text-slate-700 transition">
+              Preview
+            </button>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+
+  const close = () => modal.remove();
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  modal.querySelector('#admin-files-close').addEventListener('click', close);
+
+  modal.querySelectorAll('.admin-preview-pdf').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const kind = btn.dataset.adminPdf;
+      const label = btn.dataset.adminLabel;
+      btn.disabled = true;
+      const closeLoader = openPdfLoader ? openPdfLoader(label) : () => {};
+      try {
+        const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
+        let bytes;
+        if (kind === 'recognition') bytes = await buildRecognitionPdf(p, templates.recognition?.base64 || null);
+        else if (kind === 'roster') bytes = await buildRosterPdf(p, templates.roster?.base64 || null);
+        else if (kind === 'advisor') bytes = await buildAdvisorPdf(p, templates.advisor?.base64 || null);
+        else if (kind === 'leader') bytes = await buildLeaderAgreementPdf(p, templates.leader?.base64 || null);
+        else if (kind === 'email') bytes = await buildEmailRequestPdf(p, templates.email?.base64 || null);
+        else if (kind === 'officers') bytes = await buildOfficerUpdatePdf(p, templates.officers?.base64 || null);
+        else if (kind === 'category') bytes = await buildCategoryPdf(p, templates.category?.base64 || null);
+        else if (kind === 'constitution') bytes = await buildConstitutionPdf(p);
+        else if (kind === 'events') bytes = await buildEventsBudgetPdf(p);
+        closeLoader();
+        if (openPdfPreview) {
+          openPdfPreview(bytes, `${club.name || key} | ${label}`, `${kind}_${key}.pdf`);
+        }
+      } catch (err) {
+        closeLoader();
+        toast(err.message || 'Could not generate preview PDF.', 'error');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.body.appendChild(modal);
+}
+
+function openChangePasswordModal(adminSession, { toast, setAdminSession }) {
+  const existing = document.getElementById('admin-changepw-modal');
+  if (existing) existing.remove();
+
+  const modal = document.createElement('div');
+  modal.id = 'admin-changepw-modal';
+  modal.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in';
+  modal.innerHTML = `
+    <div class="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-md overflow-hidden animate-scale-in">
+      <div class="spartan-hero-bg text-white px-6 py-5 flex items-center justify-between">
+        <div>
+          <p class="text-[11px] uppercase tracking-widest text-spartan-200 font-semibold">${escapeHtml(adminSession.displayName)}</p>
+          <h3 class="font-display text-xl font-bold mt-0.5">Change Passcode</h3>
+        </div>
+        <button id="cpw-close-btn" class="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition">Close</button>
+      </div>
+      <form id="cpw-form" class="p-6 space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Current Passcode</label>
+          <input id="cpw-current" type="password" required placeholder="Enter current passcode"
+            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-2.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">New Passcode (min 6 characters)</label>
+          <input id="cpw-new" type="password" required minlength="6" placeholder="Enter new passcode"
+            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-2.5 text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Confirm New Passcode</label>
+          <input id="cpw-confirm" type="password" required minlength="6" placeholder="Re-enter new passcode"
+            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-2.5 text-sm" />
+        </div>
+        <p id="cpw-error" class="hidden text-xs text-rose-600 font-medium"></p>
+        <button type="submit" id="cpw-submit"
+          class="btn-primary w-full py-3 rounded-xl bg-spartan-700 hover:bg-spartan-800 text-white font-display font-bold text-sm">
+          Update Passcode
+        </button>
+      </form>
+    </div>
+  `;
+
+  const close = () => modal.remove();
+  modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+  modal.querySelector('#cpw-close-btn').addEventListener('click', close);
+
+  modal.querySelector('#cpw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cur = modal.querySelector('#cpw-current').value.trim();
+    const next = modal.querySelector('#cpw-new').value.trim();
+    const conf = modal.querySelector('#cpw-confirm').value.trim();
+    const errEl = modal.querySelector('#cpw-error');
+    const btn = modal.querySelector('#cpw-submit');
+    errEl.classList.add('hidden');
+
+    if (next !== conf) {
+      errEl.textContent = 'New passcodes do not match.';
+      errEl.classList.remove('hidden');
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = 'Updating...';
+    try {
+      await adminChangePassword(adminSession.username, cur, next);
+      adminSession.passcode = next;
+      setAdminSession({ ...adminSession, passcode: next });
+      close();
+      toast('Passcode updated in Google Sheets!', 'success');
+    } catch (err) {
+      errEl.textContent = err.message || 'Could not update passcode.';
+      errEl.classList.remove('hidden');
+      btn.disabled = false;
+      btn.textContent = 'Update Passcode';
+    }
+  });
+
+  document.body.appendChild(modal);
 }

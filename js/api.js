@@ -279,6 +279,23 @@ export async function adminDeleteApplication(username, passcode, applicationKey)
   return { ok: true, applicationKey: key };
 }
 
+export async function adminChangePassword(username, currentPasscode, newPasscode) {
+  if (isLiveBackend()) {
+    return postToAppsScript({
+      action: 'adminChangePassword',
+      username,
+      currentPasscode,
+      newPasscode,
+    });
+  }
+  const u = String(username || '').trim().toLowerCase();
+  const match = DEFAULT_LOCAL_ADMINS.find((a) => a.username === u && a.passcode === String(currentPasscode || '').trim());
+  if (!match) throw new Error('Current passcode is incorrect.');
+  if (String(newPasscode || '').trim().length < 6) throw new Error('New passcode must be at least 6 characters.');
+  match.passcode = String(newPasscode).trim();
+  return { ok: true };
+}
+
 export async function reportFileError({ applicationKey, clubName, fileName, details }) {
   if (isLiveBackend()) {
     return postToAppsScript({
