@@ -30,7 +30,7 @@ import {
   triggerPdfDownload,
   uint8ArrayToBase64,
 } from './pdfEngine.js?v=18';
-import { renderAdminView } from './admin.js?v=18';
+import { renderAdminView } from './admin.js?v=19';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -2065,9 +2065,6 @@ function renderStep3Roster(el) {
       <div class="space-y-3">
         <div class="flex items-center justify-between">
           <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Additional Club Members</h3>
-          <button id="btn-add-member" class="btn-primary text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-3.5 py-2 rounded-xl">
-            + Add Member Row
-          </button>
         </div>
 
         <div id="member-rows" class="space-y-3">
@@ -2103,6 +2100,12 @@ function renderStep3Roster(el) {
               </div>
             </div>
           `).join('')}
+        </div>
+
+        <div class="pt-2">
+          <button id="btn-add-member" class="btn-primary text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-4 py-2.5 rounded-xl">
+            + Add Member Row
+          </button>
         </div>
       </div>
     </div>

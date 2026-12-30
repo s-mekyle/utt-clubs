@@ -798,12 +798,20 @@ function openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfL
     },
   ];
 
-  const reqDocsSet = Array.isArray(p.requiredDocs) && p.requiredDocs.length > 0
+  const reqDocsSet = Array.isArray(p.requiredDocs) && p.requiredDocs.length > 0 && p.requiredDocs.length < PORTAL_CONFIG.DOCUMENTS.length
     ? new Set(p.requiredDocs)
     : null;
-  const visibleStatuses = reqDocsSet
+  const appStatus = fullData.status || appRow?.status || 'Draft';
+  const isCustomNotStarted = Boolean(
+    reqDocsSet && !p.applicantEdited && appStatus !== 'Submitted' && appStatus !== 'Approved'
+  );
+  const visibleStatuses = (reqDocsSet
     ? fileStatuses.filter((f) => reqDocsSet.has(f.id))
-    : fileStatuses;
+    : fileStatuses).map((f) => (
+    isCustomNotStarted
+      ? { ...f, done: false, notStarted: true, detail: 'No edits made by club yet' }
+      : f
+  ));
   const completedCount = visibleStatuses.filter((f) => f.done).length;
   const key = fullData.applicationKey || appRow?.applicationKey || '';
   const driveUrl = fullData.driveFolderUrl || appRow?.driveFolderUrl || '';
@@ -818,7 +826,7 @@ function openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfL
         <div>
           <div class="flex flex-wrap items-center gap-2">
             <span class="font-mono text-xs bg-white/15 px-2.5 py-0.5 rounded-lg font-bold text-amberGold-300">${escapeHtml(key)}</span>
-            <span class="text-xs text-spartan-200 font-semibold">${completedCount}/${visibleStatuses.length} Files Complete</span>
+            <span class="text-xs text-spartan-200 font-semibold">${isCustomNotStarted ? `Not Started (0/${visibleStatuses.length})` : `${completedCount}/${visibleStatuses.length} Files Complete`}</span>
             ${reqDocsSet ? `<span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amberGold-400/20 text-amberGold-200 border border-amberGold-300/30">Custom Packet</span>` : ''}
           </div>
           <h3 class="font-display text-xl font-bold mt-1">${escapeHtml(club.name || appRow?.clubName || '(Untitled Club)')}</h3>
@@ -840,14 +848,22 @@ function openAdminFilesModal(fullData, appRow, { toast, openPdfPreview, openPdfL
         ${visibleStatuses.map((f) => `
           <div class="py-3 flex items-center justify-between gap-3">
             <div class="flex items-start gap-3 min-w-0">
-              <span class="mt-0.5 w-5 h-5 rounded-full shrink-0 flex items-center justify-center text-[11px] font-bold ${f.done ? 'bg-emerald-600 text-white' : 'bg-amber-100 text-amber-800'}">
+              <span class="mt-0.5 w-5 h-5 rounded-full shrink-0 flex items-center justify-center text-[11px] font-bold ${
+                f.done ? 'bg-emerald-600 text-white' : (f.notStarted ? 'bg-slate-200 text-slate-500' : 'bg-amber-100 text-amber-800')
+              }">
                 ${f.done ? '✓' : '·'}
               </span>
               <div class="min-w-0">
                 <div class="flex flex-wrap items-center gap-2">
                   <span class="font-display font-bold text-sm text-slate-900">${escapeHtml(f.label)}</span>
-                  <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${f.done ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}">
-                    ${f.done ? 'Completed' : 'Pending'}
+                  <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                    f.done
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : (f.notStarted
+                        ? 'bg-slate-100 text-slate-600 border border-slate-200'
+                        : 'bg-amber-50 text-amber-800 border border-amber-200')
+                  }">
+                    ${f.done ? 'Completed' : (f.notStarted ? 'Not Started' : 'Pending')}
                   </span>
                 </div>
                 <div class="text-xs text-slate-500 mt-0.5 truncate">${escapeHtml(f.detail)}</div>
