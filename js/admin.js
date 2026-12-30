@@ -14,7 +14,7 @@ import {
   updateDriveFiles,
   fetchDriveTemplates,
   isLiveBackend,
-} from './api.js?v=14';
+} from './api.js?v=18';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -27,7 +27,7 @@ import {
   buildConstitutionPdf,
   buildEventsBudgetPdf,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=14';
+} from './pdfEngine.js?v=18';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 
@@ -92,6 +92,23 @@ function formatDateTime(iso) {
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) +
     ', ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatCompletionLabel(val) {
+  if (val === 'Not Started') return 'Not Started';
+  if (typeof val === 'number' && !Number.isNaN(val)) {
+    const pct = val <= 1 ? Math.round(val * 100) : Math.round(val);
+    return `${Math.max(0, Math.min(100, pct))}%`;
+  }
+  const s = String(val ?? '').trim();
+  if (!s) return '0%';
+  if (s.toLowerCase() === 'not started') return 'Not Started';
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    const pct = n <= 1 ? Math.round(n * 100) : Math.round(n);
+    return `${Math.max(0, Math.min(100, pct))}%`;
+  }
+  return s;
 }
 
 function parseAdminNotes(raw) {
@@ -192,6 +209,7 @@ function previewStepsForDocs(selectedIds) {
 }
 
 function buildInitialAdminPayload({ clubName = '', requiredDocs = null, adminMessage = '' }) {
+  const isCustomSubset = Array.isArray(requiredDocs) && requiredDocs.length > 0 && requiredDocs.length < PORTAL_CONFIG.DOCUMENTS.length;
   return {
     club: {
       name: clubName,
@@ -204,11 +222,11 @@ function buildInitialAdminPayload({ clubName = '', requiredDocs = null, adminMes
       emailChoice2: '',
     },
     officers: {
-      president: { name: '', studentId: '', phone: '', email: '' },
-      vicePresident: { name: '', studentId: '', phone: '', email: '' },
-      secretary: { name: '', studentId: '', phone: '', email: '' },
-      treasurer: { name: '', studentId: '', phone: '', email: '' },
-      pro: { name: '', studentId: '', phone: '', email: '' },
+      president: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      vicePresident: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      secretary: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      treasurer: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      pro: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
     },
     gpaConfirmed: false,
     members: [
@@ -240,15 +258,17 @@ function buildInitialAdminPayload({ clubName = '', requiredDocs = null, adminMes
       uploadedFile: null,
     },
     eventsMode: 'builder',
-    events: [
-      { title: 'Club Orientation & Recruitment Drive', date: '', description: 'Welcome session for new members', cost: '0' },
-      { title: 'Flagship Campus Workshop / Showcase', date: '', description: 'Main club activity for UTT students', cost: '0' },
-    ],
+    events: isCustomSubset
+      ? [{ title: '', startDate: '', endDate: '', description: '', cost: '0' }]
+      : [
+        { title: 'Club Orientation & Recruitment Drive', startDate: '', endDate: '', description: 'Welcome session for new members', cost: '0' },
+        { title: 'Flagship Campus Workshop / Showcase', startDate: '', endDate: '', description: 'Main club activity for UTT students', cost: '0' },
+      ],
     eventsUploadedFile: null,
-    requiredDocs: Array.isArray(requiredDocs) && requiredDocs.length > 0 && requiredDocs.length < PORTAL_CONFIG.DOCUMENTS.length
-      ? requiredDocs
-      : null,
+    requiredDocs: isCustomSubset ? requiredDocs : null,
     adminMessage: adminMessage || '',
+    applicantEdited: false,
+    applicantProgress: null,
     signatures: {
       president: null,
       vicePresident: null,
@@ -485,10 +505,19 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
-          ${filtered.map((a) => `
+          ${filtered.map((a) => {
+            const compLabel = formatCompletionLabel(a.completion);
+            const isNotStarted = compLabel === 'Not Started';
+            const rosterNA = a.needsRoster === false || a.rosterCount === 'N/A';
+            const advisorNA = a.needsAdvisor === false || a.advisorMethod === 'N/A';
+            const sigsText = a.signatures || '-';
+            return `
             <tr class="hover:bg-spartan-50/30 transition align-top" data-row-key="${escapeHtml(a.applicationKey)}">
               <td class="py-4 px-5">
-                <div class="font-display font-bold text-slate-900">${escapeHtml(a.clubName)}</div>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="font-display font-bold text-slate-900">${escapeHtml(a.clubName)}</span>
+                  ${a.isCustom ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-spartan-50 text-spartan-800 border border-spartan-200">Custom (${a.requiredDocsCount})</span>` : ''}
+                </div>
                 <div class="mt-1.5 inline-flex items-center gap-2 whitespace-nowrap">
                   <code class="font-mono text-xs bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-lg font-bold text-spartan-800 whitespace-nowrap">${escapeHtml(a.applicationKey)}</code>
                   <span class="text-[11px] text-slate-400">Updated ${formatShortDate(a.lastUpdated)}</span>
@@ -501,15 +530,19 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
               </td>
               <td class="py-4 px-4">
                 <div class="flex items-center gap-2 whitespace-nowrap">
-                  <span class="font-display font-bold text-spartan-700">${escapeHtml(a.completion)}</span>
-                  <span class="text-xs px-2.5 py-0.5 rounded-full whitespace-nowrap ${a.rosterCount >= 10 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'} font-semibold">
-                    ${a.rosterCount}/10 members
-                  </span>
+                  ${isNotStarted
+                    ? `<span class="text-xs px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200 font-semibold">Not Started</span>`
+                    : `<span class="font-display font-bold text-spartan-700">${escapeHtml(compLabel)}</span>`}
+                  ${rosterNA
+                    ? `<span class="text-xs px-2.5 py-0.5 rounded-full whitespace-nowrap bg-slate-100 text-slate-500 border border-slate-200 font-semibold">Roster: N/A</span>`
+                    : `<span class="text-xs px-2.5 py-0.5 rounded-full whitespace-nowrap ${a.rosterCount >= 10 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'} font-semibold">${a.rosterCount}/10 members</span>`}
                 </div>
-                <div class="text-xs text-slate-500 mt-1.5">Advisor: ${escapeHtml(a.advisorName || 'Not set')} (${escapeHtml(a.advisorMethod)})</div>
+                <div class="text-xs text-slate-500 mt-1.5">
+                  ${advisorNA ? 'Advisor: N/A' : `Advisor: ${escapeHtml(a.advisorName || 'Not set')} (${escapeHtml(a.advisorMethod)})`}
+                </div>
               </td>
               <td class="py-4 px-4">
-                <div class="text-xs text-slate-700 font-medium">${escapeHtml(a.signatures || '-')}</div>
+                <div class="text-xs ${sigsText === 'N/A' ? 'text-slate-400 font-semibold' : 'text-slate-700 font-medium'}">${escapeHtml(sigsText)}</div>
                 ${a.emailChoice1 ? `<div class="text-[11px] text-slate-500 mt-1 font-mono">${escapeHtml(a.emailChoice1)}</div>` : ''}
               </td>
               <td class="py-4 px-4 min-w-[240px]">
@@ -553,7 +586,7 @@ async function renderAdminDashboard(container, { onExit, toast, adminSession, se
                 </div>
               </td>
             </tr>
-          `).join('')}
+          `; }).join('')}
         </tbody>
       </table>
     `;
@@ -1147,14 +1180,25 @@ function openAdminFormEditor(kind, label, fullData, appRow, { toast, onSaved }) 
     `;
   } else if (kind === 'events') {
     fieldsHtml = `
-      <div id="ae-events-rows" class="space-y-2">
+      <div id="ae-events-rows" class="space-y-3">
         ${p.events.map((ev) => `
-          <div class="grid grid-cols-12 gap-2 items-center ae-event-row">
-            <input data-f="title" type="text" value="${escapeHtml(ev.title)}" placeholder="Event Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
-            <input data-f="date" type="date" value="${escapeHtml(ev.date)}" class="col-span-3 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
-            <input data-f="description" type="text" value="${escapeHtml(ev.description)}" placeholder="Description" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
-            <input data-f="cost" type="text" value="${escapeHtml(ev.cost)}" placeholder="TTD $" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs font-mono" />
-            <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+          <div class="ae-event-row rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+            <div class="grid grid-cols-12 gap-2 items-center">
+              <input data-f="title" type="text" value="${escapeHtml(ev.title)}" placeholder="Event / Initiative Name" class="col-span-7 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs" />
+              <input data-f="cost" type="text" value="${escapeHtml(ev.cost)}" placeholder="TTD $" class="col-span-4 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono" />
+              <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Start Date</label>
+                <input data-f="startDate" type="date" value="${escapeHtml(ev.startDate || ev.date || '')}" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+              </div>
+              <div>
+                <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">End Date (Optional)</label>
+                <input data-f="endDate" type="date" value="${escapeHtml(ev.endDate || '')}" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+              </div>
+            </div>
+            <textarea data-f="description" rows="2" placeholder="Brief Description" class="ae-event-desc w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs leading-relaxed overflow-hidden resize-none">${escapeHtml(ev.description)}</textarea>
           </div>
         `).join('')}
       </div>
@@ -1244,19 +1288,42 @@ function openAdminFormEditor(kind, label, fullData, appRow, { toast, onSaved }) 
   });
   modal.querySelectorAll('.ae-del-member').forEach((b) => b.addEventListener('click', () => b.closest('.ae-member-row').remove()));
 
-  // Dynamic Events add/delete
+  // Dynamic Events add/delete & auto-expanding description
+  function wireAdminEventDesc(ta) {
+    if (!ta) return;
+    const resize = () => {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.max(40, ta.scrollHeight)}px`;
+    };
+    requestAnimationFrame(resize);
+    ta.addEventListener('input', resize);
+  }
+  modal.querySelectorAll('.ae-event-desc').forEach(wireAdminEventDesc);
+
   modal.querySelector('#ae-add-event')?.addEventListener('click', () => {
     const wrap = modal.querySelector('#ae-events-rows');
     const row = document.createElement('div');
-    row.className = 'grid grid-cols-12 gap-2 items-center ae-event-row';
+    row.className = 'ae-event-row rounded-2xl border border-slate-200 bg-slate-50/70 p-3 space-y-2';
     row.innerHTML = `
-      <input data-f="title" type="text" placeholder="Event Name" class="col-span-4 rounded-xl border border-slate-200 px-2.5 py-2 text-xs" />
-      <input data-f="date" type="date" class="col-span-3 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
-      <input data-f="description" type="text" placeholder="Description" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs" />
-      <input data-f="cost" type="text" placeholder="TTD $" class="col-span-2 rounded-xl border border-slate-200 px-2 py-2 text-xs font-mono" />
-      <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+      <div class="grid grid-cols-12 gap-2 items-center">
+        <input data-f="title" type="text" placeholder="Event / Initiative Name" class="col-span-7 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs" />
+        <input data-f="cost" type="text" placeholder="TTD $" class="col-span-4 rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-mono" />
+        <button type="button" class="ae-del-event col-span-1 text-rose-600 font-bold text-xs py-2">✕</button>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">Start Date</label>
+          <input data-f="startDate" type="date" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+        </div>
+        <div>
+          <label class="block text-[10px] font-semibold text-slate-500 mb-0.5">End Date (Optional)</label>
+          <input data-f="endDate" type="date" class="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs" />
+        </div>
+      </div>
+      <textarea data-f="description" rows="2" placeholder="Brief Description" class="ae-event-desc w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs leading-relaxed overflow-hidden resize-none"></textarea>
     `;
     row.querySelector('.ae-del-event').addEventListener('click', () => row.remove());
+    wireAdminEventDesc(row.querySelector('.ae-event-desc'));
     wrap.appendChild(row);
   });
   modal.querySelectorAll('.ae-del-event').forEach((b) => b.addEventListener('click', () => b.closest('.ae-event-row').remove()));
@@ -1317,7 +1384,8 @@ function openAdminFormEditor(kind, label, fullData, appRow, { toast, onSaved }) 
       p.eventsMode = 'builder';
       p.events = Array.from(modal.querySelectorAll('.ae-event-row')).map((row) => ({
         title: row.querySelector('[data-f="title"]').value.trim(),
-        date: row.querySelector('[data-f="date"]').value.trim(),
+        startDate: row.querySelector('[data-f="startDate"]').value.trim(),
+        endDate: row.querySelector('[data-f="endDate"]').value.trim(),
         description: row.querySelector('[data-f="description"]').value.trim(),
         cost: row.querySelector('[data-f="cost"]').value.replace(/[^0-9.]/g, ''),
       }));

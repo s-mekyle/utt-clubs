@@ -13,7 +13,7 @@ import {
   reportFileError,
   fetchAcademicEvents,
   updateDriveFiles,
-} from './api.js?v=14';
+} from './api.js?v=18';
 import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=14';
 import {
   buildFullRoster,
@@ -29,8 +29,8 @@ import {
   buildSubmissionPacket,
   triggerPdfDownload,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=14';
-import { renderAdminView } from './admin.js?v=15';
+} from './pdfEngine.js?v=18';
+import { renderAdminView } from './admin.js?v=18';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -111,12 +111,14 @@ function defaultPayload() {
     },
     eventsMode: 'builder',
     events: [
-      { title: 'Club Orientation & Recruitment Drive', date: '', description: 'Welcome session for new members', cost: '0' },
-      { title: 'Flagship Campus Workshop / Showcase', date: '', description: 'Main club activity for UTT students', cost: '0' },
+      { title: 'Club Orientation & Recruitment Drive', startDate: '', endDate: '', description: 'Welcome session for new members', cost: '0' },
+      { title: 'Flagship Campus Workshop / Showcase', startDate: '', endDate: '', description: 'Main club activity for UTT students', cost: '0' },
     ],
     eventsUploadedFile: null,
     requiredDocs: null, // null = all 9 docs; array of doc IDs = custom admin-created packet
     adminMessage: '',
+    applicantEdited: false,
+    applicantProgress: null,
     signatures: {
       president: null,
       vicePresident: null,
@@ -1033,11 +1035,11 @@ function getValidationChecklist() {
       step: 4,
     });
   }
-  if (plan.needsStep5) {
-    const s5Title = plan.needsConstitution && plan.needsEvents
-      ? 'Club Constitution & Proposed Events / Budget'
-      : (plan.needsConstitution ? 'Club Constitution' : 'Proposed Events & Budget');
-    items.push({ label: s5Title, ok: step5Ok, step: 5 });
+  if (plan.needsConstitution) {
+    items.push({ label: 'Club Constitution', ok: constitutionOk, step: 5 });
+  }
+  if (plan.needsEvents) {
+    items.push({ label: 'Proposed Events & Budget', ok: eventsOk, step: 5 });
   }
   if (plan.needsSigsStep) {
     items.push({
@@ -1107,6 +1109,9 @@ function refreshWizardProgressUI() {
 }
 
 function scheduleAutoSave() {
+  const check = getValidationChecklist();
+  state.payload.applicantEdited = true;
+  state.payload.applicantProgress = check.percent;
   refreshWizardProgressUI();
   if (!state.applicationKey) return;
   clearTimeout(autoSaveTimer);
@@ -1477,7 +1482,15 @@ function mergeWithDefaults(saved) {
     constitution: { ...base.constitution, ...(saved.constitution || {}) },
     signatures: { ...base.signatures, ...(saved.signatures || {}) },
     members: Array.isArray(saved.members) && saved.members.length > 0 ? saved.members : base.members,
-    events: Array.isArray(saved.events) && saved.events.length > 0 ? saved.events : base.events,
+    events: (Array.isArray(saved.events) && saved.events.length > 0 ? saved.events : base.events).map((ev) => ({
+      title: ev?.title || '',
+      startDate: ev?.startDate || ev?.date || '',
+      endDate: ev?.endDate || '',
+      description: ev?.description || '',
+      cost: ev?.cost ?? '0',
+    })),
+    applicantEdited: Boolean(saved.applicantEdited),
+    applicantProgress: typeof saved.applicantProgress === 'number' ? saved.applicantProgress : null,
   };
 }
 
@@ -2446,48 +2459,57 @@ function renderStep5ConstitutionEvents(el) {
           </div>
 
           ${state.payload.eventsMode === 'builder' ? `
-            <div class="space-y-3">
-              <div class="hidden sm:grid grid-cols-12 gap-2.5 px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                <div class="col-span-4">Event / Activity Name</div>
-                <div class="col-span-2">Target Date</div>
-                <div class="col-span-3">Brief Description</div>
-                <div class="col-span-2">Est. Cost (TTD $)</div>
-                <div class="col-span-1"></div>
-              </div>
-
-              ${state.payload.events.map((ev, idx) => `
-                <div class="grid grid-cols-12 gap-2.5 items-center">
-                  <div class="col-span-12 sm:col-span-4">
-                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Event / Activity Name</label>
-                    <input data-idx="${idx}" data-field="title" type="text" value="${esc(ev.title)}" placeholder="Event / Activity Name"
-                      class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
-                  </div>
-                  <div class="col-span-6 sm:col-span-2">
-                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Target Date</label>
-                    <button type="button" data-date-idx="${idx}"
-                      class="ev-date-btn modern-input w-full flex items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-spartan-400 px-3 py-2.5 text-sm text-left transition">
-                      <span class="truncate ${ev.date ? 'text-slate-900 font-medium' : 'text-slate-400'}">${ev.date ? esc(formatReadableDate(ev.date)) : 'Pick date'}</span>
-                      ${ICONS.calendar}
-                    </button>
-                  </div>
-                  <div class="col-span-6 sm:col-span-3">
-                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Brief Description</label>
-                    <input data-idx="${idx}" data-field="description" type="text" value="${esc(ev.description)}" placeholder="Brief Description"
-                      class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
-                  </div>
-                  <div class="col-span-10 sm:col-span-2">
-                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Est. Cost (TTD $)</label>
-                    <div class="flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 overflow-hidden transition">
-                      <span class="pl-3 pr-1 text-xs font-mono font-bold text-slate-400">$</span>
-                      <input data-idx="${idx}" type="text" inputmode="decimal" value="${esc(ev.cost)}" placeholder="0"
-                        class="ev-cost-inp w-full pr-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none" />
+            <div class="space-y-3.5">
+              ${state.payload.events.map((ev, idx) => {
+                const startIso = ev.startDate || ev.date || '';
+                const endIso = ev.endDate || '';
+                return `
+                  <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="text-xs font-bold text-spartan-800 bg-spartan-50 border border-spartan-200 px-2.5 py-0.5 rounded-lg">Event #${idx + 1}</span>
+                      <button type="button" data-del="${idx}" class="ev-del text-xs text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg font-semibold transition">Remove</button>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div class="sm:col-span-8">
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Event / Initiative Name</label>
+                        <input data-idx="${idx}" data-field="title" type="text" value="${esc(ev.title)}" placeholder="Event / Activity Name"
+                          class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                      </div>
+                      <div class="sm:col-span-4">
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Est. Cost (TTD $)</label>
+                        <div class="flex items-center rounded-xl border border-slate-200 bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 overflow-hidden transition">
+                          <span class="pl-3 pr-1 text-xs font-mono font-bold text-slate-400">$</span>
+                          <input data-idx="${idx}" type="text" inputmode="decimal" value="${esc(ev.cost)}" placeholder="0"
+                            class="ev-cost-inp w-full pr-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none" />
+                        </div>
+                      </div>
+                      <div class="sm:col-span-6">
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Start Date</label>
+                        <button type="button" data-date-idx="${idx}" data-date-field="startDate"
+                          class="ev-date-btn modern-input w-full flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white hover:border-spartan-400 px-3.5 py-2.5 text-sm text-left transition">
+                          <span class="truncate ${startIso ? 'text-slate-900 font-medium' : 'text-slate-400'}">${startIso ? esc(formatReadableDate(startIso)) : 'Pick start date'}</span>
+                          ${ICONS.calendar}
+                        </button>
+                      </div>
+                      <div class="sm:col-span-6">
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">End Date <span class="font-normal text-slate-400">(Optional, for multi-day initiatives)</span></label>
+                        <button type="button" data-date-idx="${idx}" data-date-field="endDate"
+                          class="ev-date-btn modern-input w-full flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white hover:border-spartan-400 px-3.5 py-2.5 text-sm text-left transition">
+                          <span class="truncate ${endIso ? 'text-slate-900 font-medium' : 'text-slate-400'}">${endIso ? esc(formatReadableDate(endIso)) : 'Same day / optional'}</span>
+                          ${ICONS.calendar}
+                        </button>
+                      </div>
+                      <div class="sm:col-span-12">
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Brief Description</label>
+                        <textarea data-idx="${idx}" data-field="description" rows="1" placeholder="Describe the event or initiative..."
+                          class="ev-inp ev-desc-ta modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm leading-relaxed overflow-hidden resize-none">${esc(ev.description)}</textarea>
+                      </div>
                     </div>
                   </div>
-                  <button data-del="${idx}" class="ev-del col-span-2 sm:col-span-1 text-xs text-rose-600 hover:bg-rose-50 py-2.5 rounded-xl font-semibold transition">✕</button>
-                </div>
-              `).join('')}
+                `;
+              }).join('')}
 
-              <div class="flex flex-wrap items-center justify-between gap-3 pt-3">
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <button id="btn-add-event" class="btn-primary text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-4 py-2.5 rounded-xl">+ Add Event</button>
                 <div id="events-total-badge" class="font-display text-sm font-bold text-spartan-900 bg-spartan-50 border border-spartan-200 px-4 py-2.5 rounded-xl transition">
                   Total Projected: TT$${calcTotal().toFixed(2)}
@@ -2560,9 +2582,22 @@ function renderStep5ConstitutionEvents(el) {
     state._renderStepInPlace();
   });
 
+  function autoExpandTextarea(ta) {
+    if (!ta) return;
+    ta.style.height = 'auto';
+    ta.style.height = `${Math.max(42, ta.scrollHeight)}px`;
+  }
+
+  requestAnimationFrame(() => {
+    el.querySelectorAll('.ev-desc-ta').forEach(autoExpandTextarea);
+  });
+
   el.querySelectorAll('.ev-inp').forEach((inp) => {
     inp.addEventListener('input', (e) => {
       state.payload.events[Number(e.target.dataset.idx)][e.target.dataset.field] = e.target.value;
+      if (e.target.classList.contains('ev-desc-ta')) {
+        autoExpandTextarea(e.target);
+      }
       scheduleAutoSave();
     });
   });
@@ -2570,8 +2605,22 @@ function renderStep5ConstitutionEvents(el) {
   el.querySelectorAll('.ev-date-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const idx = Number(btn.dataset.dateIdx);
-      openCustomDatePicker(state.payload.events[idx].date, (iso) => {
-        state.payload.events[idx].date = iso;
+      const field = btn.dataset.dateField || 'startDate';
+      const ev = state.payload.events[idx];
+      const currentVal = field === 'startDate' ? (ev.startDate || ev.date || '') : (ev.endDate || '');
+      openCustomDatePicker(currentVal, (iso) => {
+        if (field === 'startDate') {
+          ev.startDate = iso;
+          if (ev.endDate && iso && ev.endDate < iso) {
+            ev.endDate = '';
+          }
+        } else {
+          if (iso && ev.startDate && iso < ev.startDate) {
+            toast('End date cannot be earlier than Start Date.', 'error');
+            return;
+          }
+          ev.endDate = iso;
+        }
         scheduleAutoSave();
         state._renderStepInPlace();
       });
@@ -2601,14 +2650,17 @@ function renderStep5ConstitutionEvents(el) {
   el.querySelectorAll('.ev-del').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.payload.events.splice(Number(btn.dataset.del), 1);
-      if (state.payload.events.length === 0) state.payload.events.push({ title: '', date: '', description: '', cost: '0' });
+      if (state.payload.events.length === 0) {
+        state.payload.events.push({ title: '', startDate: '', endDate: '', description: '', cost: '0' });
+      }
       scheduleAutoSave();
       state._renderStepInPlace();
     });
   });
 
   el.querySelector('#btn-add-event')?.addEventListener('click', () => {
-    state.payload.events.push({ title: '', date: '', description: '', cost: '0' });
+    state.payload.events.push({ title: '', startDate: '', endDate: '', description: '', cost: '0' });
+    scheduleAutoSave();
     state._renderStepInPlace();
   });
 
@@ -3211,6 +3263,8 @@ function renderStep7ReviewSubmit(el) {
     btn.disabled = true;
     btn.textContent = 'Generating Official PDFs & Uploading to Google Drive...';
     try {
+      state.payload.applicantEdited = true;
+      state.payload.applicantProgress = 100;
       const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
       const packet = await buildSubmissionPacket(state.payload, templates);
       const filesForUpload = packet.map(({ filename, mimeType, base64 }) => ({ filename, mimeType, base64 }));
@@ -3324,6 +3378,8 @@ function renderRemoteSignView(main) {
       merged.signatures[roleKey] = { dataUrl, signedAt: new Date().toISOString() };
       if (isAdvisor) merged.advisor.signMethod = 'online';
       state.payload = merged;
+      state.payload.applicantEdited = true;
+      state.payload.applicantProgress = getValidationChecklist().percent;
       await saveDraft(state.applicationKey, state.payload);
 
       // If this club already submitted, automatically overwrite the affected PDF(s) in Google Drive in place

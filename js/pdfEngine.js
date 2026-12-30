@@ -41,26 +41,134 @@ function dataUrlToBytes(dataUrl) {
   return base64ToUint8Array(dataUrl.split(',')[1]);
 }
 
-function wrapText(text, font, fontSize, maxWidth) {
-  const words = String(text || '').replace(/\r/g, '').split(/\s+/).filter(Boolean);
-  const lines = [];
-  let current = '';
-  for (const word of words) {
-    const candidate = current ? `${current} ${word}` : word;
-    if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
-      current = candidate;
+function breakLongToken(word, font, fontSize, maxWidth) {
+  if (font.widthOfTextAtSize(word, fontSize) <= maxWidth) return [word];
+  // Smart split for emails: try splitting right before '@' first so user@domain wraps neatly
+  const atIdx = word.indexOf('@');
+  if (atIdx > 0 && atIdx < word.length - 1) {
+    const left = word.slice(0, atIdx);
+    const right = word.slice(atIdx);
+    return [
+      ...breakLongToken(left, font, fontSize, maxWidth),
+      ...breakLongToken(right, font, fontSize, maxWidth),
+    ];
+  }
+  // Try splitting on separators (., -, _, /) before falling back to character split (Safari-safe without lookbehind)
+  const segments = word.match(/[^.\-_/]+[.\-_/]?|[.\-_/]/g) || [word];
+  if (segments.length > 1) {
+    const out = [];
+    let cur = '';
+    for (const seg of segments) {
+      if (font.widthOfTextAtSize(cur + seg, fontSize) <= maxWidth) {
+        cur += seg;
+      } else {
+        if (cur) out.push(cur);
+        if (font.widthOfTextAtSize(seg, fontSize) <= maxWidth) {
+          cur = seg;
+        } else {
+          const charChunks = breakByChars(seg, font, fontSize, maxWidth);
+          out.push(...charChunks.slice(0, -1));
+          cur = charChunks[charChunks.length - 1] || '';
+        }
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+  return breakByChars(word, font, fontSize, maxWidth);
+}
+
+function breakByChars(str, font, fontSize, maxWidth) {
+  const parts = [];
+  let cur = '';
+  for (const ch of str) {
+    if (cur && font.widthOfTextAtSize(cur + ch, fontSize) > maxWidth) {
+      parts.push(cur);
+      cur = ch;
     } else {
-      if (current) lines.push(current);
-      current = word;
+      cur += ch;
     }
   }
-  if (current) lines.push(current);
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+function wrapText(text, font, fontSize, maxWidth) {
+  const rawParagraphs = String(text || '').replace(/\r/g, '').split('\n');
+  const lines = [];
+  for (const para of rawParagraphs) {
+    const words = para.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (font.widthOfTextAtSize(candidate, fontSize) <= maxWidth) {
+        current = candidate;
+      } else {
+        if (current) lines.push(current);
+        if (font.widthOfTextAtSize(word, fontSize) <= maxWidth) {
+          current = word;
+        } else {
+          const pieces = breakLongToken(word, font, fontSize, maxWidth);
+          lines.push(...pieces.slice(0, -1));
+          current = pieces[pieces.length - 1] || '';
+        }
+      }
+    }
+    if (current) lines.push(current);
+  }
   return lines;
 }
 
+function drawFittedText(page, text, { x, y, maxWidth, font, maxSize = 12, minSize = 8, color }) {
+  const str = String(text || '').trim();
+  if (!str) return;
+  let size = maxSize;
+  while (size > minSize && font.widthOfTextAtSize(str, size) > maxWidth) {
+    size -= 0.5;
+  }
+  page.drawText(str, { x, y, size, font, color });
+}
+
+function drawWrappedCell(page, text, { x, yBottom, width, height, font, maxSize = 12, minSize = 8, color, padX = 6, padY = 4 }) {
+  const str = String(text || '').trim();
+  if (!str) return;
+  const availW = Math.max(20, width - padX * 2);
+  const availH = Math.max(12, height - padY * 2);
+
+  let chosenSize = maxSize;
+  let lines = wrapText(str, font, chosenSize, availW);
+  while (chosenSize > minSize && lines.length * (chosenSize * 1.18) > availH) {
+    chosenSize -= 0.5;
+    lines = wrapText(str, font, chosenSize, availW);
+  }
+
+  const lineH = chosenSize * 1.18;
+  const blockH = lines.length * lineH;
+  const firstBaselineY = yBottom + (height + blockH) / 2 - chosenSize * 0.88;
+  lines.forEach((line, idx) => {
+    page.drawText(line, {
+      x: x + padX,
+      y: firstBaselineY - idx * lineH,
+      size: chosenSize,
+      font,
+      color,
+    });
+  });
+}
+
 function formatDateStr(isoOrDate) {
-  const d = isoOrDate ? new Date(isoOrDate) : new Date();
-  if (Number.isNaN(d.getTime())) return new Date().toLocaleDateString('en-TT');
+  if (!isoOrDate) return new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+  const str = String(isoOrDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    const [yr, mo, dy] = str.split('-').map(Number);
+    const localD = new Date(yr, mo - 1, dy);
+    if (!Number.isNaN(localD.getTime())) {
+      return localD.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
+    }
+  }
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return str;
   return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
@@ -135,37 +243,58 @@ export async function buildRecognitionPdf(payload, templateBase64 = null) {
     const c = PDF_COORDINATES.recognition;
     const ink = rgb(0.06, 0.1, 0.18);
 
-    p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
-    p0.drawText(pres.name || '', { x: c.presidentName.x, y: c.presidentName.y, size: c.presidentName.size, font, color: ink });
+    drawFittedText(p0, club.name || '', { x: c.clubName.x, y: c.clubName.y, maxWidth: 445, font, maxSize: c.clubName.size, minSize: 8.5, color: ink });
+    drawFittedText(p0, pres.name || '', { x: c.presidentName.x, y: c.presidentName.y, maxWidth: 290, font, maxSize: c.presidentName.size, minSize: 8.5, color: ink });
 
-    // Wrap purpose across first partial line + 2 full lines below
-    const words = String(club.purpose || '').trim().split(/\s+/).filter(Boolean);
-    let line1 = '';
-    let restWords = [];
-    for (let i = 0; i < words.length; i++) {
-      const candidate = line1 ? `${line1} ${words[i]}` : words[i];
-      if (font.widthOfTextAtSize(candidate, c.purposeFirstLine.size) <= c.purposeFirstLine.maxWidth) {
-        line1 = candidate;
-      } else {
-        restWords = words.slice(i);
-        break;
+    // Wrap purpose across first partial line + lines below, gently shrinking if needed so zero text is cut off
+    const purposeRaw = String(club.purpose || '').trim();
+    if (purposeRaw) {
+      const splitPurpose = (sz) => {
+        const words = purposeRaw.split(/\s+/).filter(Boolean);
+        let l1 = '';
+        let rest = [];
+        for (let i = 0; i < words.length; i++) {
+          const cand = l1 ? `${l1} ${words[i]}` : words[i];
+          if (font.widthOfTextAtSize(cand, sz) <= c.purposeFirstLine.maxWidth) {
+            l1 = cand;
+          } else {
+            rest = words.slice(i);
+            break;
+          }
+        }
+        const next = rest.length > 0 ? wrapText(rest.join(' '), font, sz, c.purposeNextLines.maxWidth) : [];
+        return { l1, next };
+      };
+      let sz = c.purposeFirstLine.size;
+      let { l1, next } = splitPurpose(sz);
+      while (sz > 8.5 && next.length > c.purposeNextLines.maxLines) {
+        sz -= 0.5;
+        ({ l1, next } = splitPurpose(sz));
       }
-    }
-    if (line1) {
-      p0.drawText(line1, { x: c.purposeFirstLine.x, y: c.purposeFirstLine.y, size: c.purposeFirstLine.size, font, color: ink });
-    }
-    if (restWords.length > 0) {
-      const nextLines = wrapText(restWords.join(' '), font, c.purposeNextLines.size, c.purposeNextLines.maxWidth).slice(0, c.purposeNextLines.maxLines);
-      nextLines.forEach((line, idx) => {
-        p0.drawText(line, { x: c.purposeNextLines.x, y: c.purposeNextLines.y - idx * c.purposeNextLines.lineHeight, size: c.purposeNextLines.size, font, color: ink });
+      if (l1) {
+        p0.drawText(l1, { x: c.purposeFirstLine.x, y: c.purposeFirstLine.y, size: sz, font, color: ink });
+      }
+      const lineStep = next.length > c.purposeNextLines.maxLines
+        ? Math.max(12, Math.floor((c.purposeNextLines.lineHeight * c.purposeNextLines.maxLines) / next.length))
+        : c.purposeNextLines.lineHeight;
+      next.forEach((line, idx) => {
+        p0.drawText(line, { x: c.purposeNextLines.x, y: c.purposeNextLines.y - idx * lineStep, size: sz, font, color: ink });
       });
     }
 
     if (club.membershipType === 'other') {
       drawCheckmark(p0, c.membershipOtherCheck.x, c.membershipOtherCheck.y - 1, 11, ink);
-      const otherLines = wrapText(club.membershipOther || '', font, c.membershipOtherText.size, c.membershipOtherText.maxWidth).slice(0, c.membershipOtherText.maxLines);
+      let mSz = c.membershipOtherText.size;
+      let otherLines = wrapText(club.membershipOther || '', font, mSz, c.membershipOtherText.maxWidth);
+      while (mSz > 8.5 && otherLines.length > c.membershipOtherText.maxLines) {
+        mSz -= 0.5;
+        otherLines = wrapText(club.membershipOther || '', font, mSz, c.membershipOtherText.maxWidth);
+      }
+      const mStep = otherLines.length > c.membershipOtherText.maxLines
+        ? Math.max(12, Math.floor((c.membershipOtherText.lineHeight * c.membershipOtherText.maxLines) / otherLines.length))
+        : c.membershipOtherText.lineHeight;
       otherLines.forEach((line, idx) => {
-        p0.drawText(line, { x: c.membershipOtherText.x, y: c.membershipOtherText.y - idx * c.membershipOtherText.lineHeight, size: c.membershipOtherText.size, font, color: ink });
+        p0.drawText(line, { x: c.membershipOtherText.x, y: c.membershipOtherText.y - idx * mStep, size: mSz, font, color: ink });
       });
     } else {
       drawCheckmark(p0, c.membershipOpenCheck.x, c.membershipOpenCheck.y - 1, 11, ink);
@@ -301,10 +430,10 @@ export async function buildRosterPdf(payload, templateBase64 = null) {
       const pIdx = Math.floor(idx / c.maxRowsPerPage);
       const rowIdx = idx % c.maxRowsPerPage;
       const page = pdfDoc.getPage(pIdx);
-      const y = c.startY - rowIdx * c.rowHeight;
-      page.drawText(String(m.name || '').slice(0, 28), { x: c.nameX, y, size: c.fontSize, font, color: ink });
-      page.drawText(String(m.phone || '').slice(0, 22), { x: c.phoneX, y, size: c.fontSize, font, color: ink });
-      page.drawText(String(m.email || '').slice(0, 34), { x: c.emailX, y, size: c.fontSize, font, color: ink });
+      const rowBottomY = c.startY - rowIdx * c.rowHeight - 10;
+      drawWrappedCell(page, m.name || '', { x: c.nameX - 4, yBottom: rowBottomY, width: Math.max(90, c.phoneX - c.nameX - 4), height: c.rowHeight, font, maxSize: c.fontSize, minSize: 8, color: ink, padX: 4, padY: 3 });
+      drawWrappedCell(page, m.phone || '', { x: c.phoneX - 4, yBottom: rowBottomY, width: Math.max(70, c.emailX - c.phoneX - 4), height: c.rowHeight, font, maxSize: c.fontSize, minSize: 8, color: ink, padX: 4, padY: 3 });
+      drawWrappedCell(page, m.email || '', { x: c.emailX - 4, yBottom: rowBottomY, width: 175, height: c.rowHeight, font, maxSize: c.fontSize, minSize: 8, color: ink, padX: 4, padY: 3 });
     });
 
     return pdfDoc.save();
@@ -328,8 +457,8 @@ export async function buildRosterPdf(payload, templateBase64 = null) {
 
   const tableX = 72;
   const col1W = 166; // NAME
-  const col2W = 142; // PHONE
-  const col3W = 160; // E-MAIL
+  const col2W = 118; // PHONE
+  const col3W = 184; // E-MAIL (generous width + multi-line wrapping so long UTT emails never cut off)
   const tableW = col1W + col2W + col3W; // 468pt
   const headerH = 28;
   const rowH = 35;
@@ -420,26 +549,41 @@ export async function buildRosterPdf(payload, templateBase64 = null) {
       });
 
       if (member) {
-        page.drawText(String(member.name || '').slice(0, 26), {
-          x: tableX + 26,
-          y: rowBottomY + 12,
-          size: 12,
+        drawWrappedCell(page, member.name || '', {
+          x: tableX + 22,
+          yBottom: rowBottomY,
+          width: col1W - 24,
+          height: rowH,
           font: serif,
+          maxSize: 12,
+          minSize: 8,
           color: ink,
+          padX: 4,
+          padY: 3,
         });
-        page.drawText(String(member.phone || '').slice(0, 18), {
-          x: tableX + col1W + 8,
-          y: rowBottomY + 12,
-          size: 12,
+        drawWrappedCell(page, member.phone || '', {
+          x: tableX + col1W,
+          yBottom: rowBottomY,
+          width: col2W,
+          height: rowH,
           font: serif,
+          maxSize: 11.5,
+          minSize: 8,
           color: ink,
+          padX: 6,
+          padY: 3,
         });
-        page.drawText(String(member.email || '').slice(0, 24), {
-          x: tableX + col1W + col2W + 8,
-          y: rowBottomY + 12,
-          size: 12,
+        drawWrappedCell(page, member.email || '', {
+          x: tableX + col1W + col2W,
+          yBottom: rowBottomY,
+          width: col3W,
+          height: rowH,
           font: serif,
+          maxSize: 11.5,
+          minSize: 8,
           color: ink,
+          padX: 6,
+          padY: 3,
         });
       }
     }
@@ -471,10 +615,10 @@ export async function buildAdvisorPdf(payload, templateBase64 = null) {
     const c = PDF_COORDINATES.advisor;
     const ink = rgb(0.06, 0.1, 0.18);
 
-    p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
-    p0.drawText(advisor.name || '', { x: c.advisorName.x, y: c.advisorName.y, size: c.advisorName.size, font, color: ink });
-    p0.drawText(advisor.campusAddress || '', { x: c.campusAddress.x, y: c.campusAddress.y, size: c.campusAddress.size, font, color: ink });
-    p0.drawText(advisor.phone || '', { x: c.phone.x, y: c.phone.y, size: c.phone.size, font, color: ink });
+    drawFittedText(p0, club.name || '', { x: c.clubName.x, y: c.clubName.y, maxWidth: 345, font, maxSize: c.clubName.size, minSize: 8.5, color: ink });
+    drawFittedText(p0, advisor.name || '', { x: c.advisorName.x, y: c.advisorName.y, maxWidth: 345, font, maxSize: c.advisorName.size, minSize: 8.5, color: ink });
+    drawFittedText(p0, advisor.campusAddress || '', { x: c.campusAddress.x, y: c.campusAddress.y, maxWidth: 390, font, maxSize: c.campusAddress.size, minSize: 8.5, color: ink });
+    drawFittedText(p0, advisor.phone || '', { x: c.phone.x, y: c.phone.y, maxWidth: 440, font, maxSize: c.phone.size, minSize: 8.5, color: ink });
 
     if (!isPaper && sig.dataUrl) {
       const sigPage = pages[c.advisorSignature.page] || p0;
@@ -507,8 +651,11 @@ export async function buildAdvisorPdf(payload, templateBase64 = null) {
   ];
   rows.forEach(([lbl, val]) => {
     page.drawText(lbl, { x: 54, y, size: 10, font: bold, color: muted });
-    page.drawText(val || '____________________________________', { x: 215, y, size: 10.5, font, color: ink });
-    y -= 24;
+    const valLines = wrapText(val || '____________________________________', font, 10.5, 343);
+    valLines.forEach((line, idx) => {
+      page.drawText(line, { x: 215, y: y - idx * 14, size: 10.5, font, color: ink });
+    });
+    y -= Math.max(24, valLines.length * 14 + 10);
   });
 
   y -= 10;
@@ -569,7 +716,7 @@ export async function buildLeaderAgreementPdf(payload, templateBase64 = null) {
     const c = PDF_COORDINATES.leader;
     const ink = rgb(0.06, 0.1, 0.18);
 
-    p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
+    drawFittedText(p0, club.name || '', { x: c.clubName.x, y: c.clubName.y, maxWidth: 265, font, maxSize: c.clubName.size, minSize: 8.5, color: ink });
 
     const map = [
       ['president', c.presidentName, c.presidentSig, c.presidentDate],
@@ -579,7 +726,7 @@ export async function buildLeaderAgreementPdf(payload, templateBase64 = null) {
       ['secretary', c.secretaryName, c.secretarySig, c.secretaryDate],
     ];
     for (const [role, nameCoord, sigCoord, dateCoord] of map) {
-      p1.drawText(officers[role]?.name || '', { x: nameCoord.x, y: nameCoord.y, size: nameCoord.size, font, color: ink });
+      drawFittedText(p1, officers[role]?.name || '', { x: nameCoord.x, y: nameCoord.y, maxWidth: 260, font, maxSize: nameCoord.size, minSize: 8.5, color: ink });
       await embedSignature(pdfDoc, p1, sigs[role]?.dataUrl, sigCoord);
       if (sigs[role]?.signedAt || sigs[role]?.dataUrl) {
         p1.drawText(formatDateStr(sigs[role]?.signedAt), { x: dateCoord.x, y: dateCoord.y, size: dateCoord.size, font, color: ink });
@@ -638,7 +785,7 @@ export async function buildLeaderAgreementPdf(payload, templateBase64 = null) {
     const s = sigs[roleKey] || {};
     page.drawRectangle({ x: 54, y: y - 40, width: 504, height: 46, borderColor: rgb(0.85, 0.89, 0.92), borderWidth: 0.7 });
     page.drawText(roleLabel, { x: 64, y: y - 10, size: 8.5, font: bold, color: muted });
-    page.drawText(o.name || '-', { x: 64, y: y - 26, size: 10, font: bold, color: ink });
+    drawWrappedCell(page, o.name || '-', { x: 60, yBottom: y - 40, width: 200, height: 28, font: bold, maxSize: 10, minSize: 7.5, color: ink, padX: 4, padY: 2 });
     await embedSignature(pdfDoc, page, s.dataUrl, { x: 265, y: y - 36, width: 155, height: 34 });
     page.drawText(s.signedAt ? formatDateStr(s.signedAt) : '', { x: 455, y: y - 24, size: 9, font, color: ink });
     y -= 54;
@@ -663,8 +810,8 @@ export async function buildEmailRequestPdf(payload, templateBase64 = null) {
     const c = PDF_COORDINATES.email;
     const ink = rgb(0.06, 0.1, 0.18);
 
-    p0.drawText(first, { x: c.firstChoice.x, y: c.firstChoice.y, size: c.firstChoice.size, font, color: ink });
-    p0.drawText(second, { x: c.secondChoice.x, y: c.secondChoice.y, size: c.secondChoice.size, font, color: ink });
+    drawFittedText(p0, first, { x: c.firstChoice.x, y: c.firstChoice.y, maxWidth: 465, font, maxSize: c.firstChoice.size, minSize: 8.5, color: ink });
+    drawFittedText(p0, second, { x: c.secondChoice.x, y: c.secondChoice.y, maxWidth: 465, font, maxSize: c.secondChoice.size, minSize: 8.5, color: ink });
     return pdfDoc.save();
   }
 
@@ -725,57 +872,106 @@ export async function buildOfficerUpdatePdf(payload, templateBase64 = null) {
     const ink = rgb(0.06, 0.1, 0.18);
 
     p0.drawText(formatDateStr(), { x: c.date.x, y: c.date.y, size: c.date.size, font, color: ink });
-    p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
+    drawFittedText(p0, club.name || '', { x: c.clubName.x, y: c.clubName.y, maxWidth: 305, font, maxSize: c.clubName.size, minSize: 8.5, color: ink });
     const allOfficerNames = order
       .map((r) => String(officers[r]?.name || '').trim())
       .filter(Boolean)
       .join(', ');
-    let namesSize = c.newOfficersLabel.size;
-    while (namesSize > 8 && font.widthOfTextAtSize(allOfficerNames, namesSize) > 365) {
-      namesSize -= 0.5;
+    if (allOfficerNames) {
+      let namesSize = c.newOfficersLabel.size;
+      while (namesSize > 9 && font.widthOfTextAtSize(allOfficerNames, namesSize) > 385) {
+        namesSize -= 0.5;
+      }
+      if (font.widthOfTextAtSize(allOfficerNames, namesSize) <= 385) {
+        p0.drawText(allOfficerNames, { x: c.newOfficersLabel.x, y: c.newOfficersLabel.y, size: namesSize, font, color: ink });
+      } else {
+        // Wrap onto 2 compact lines when all 5 full names exceed single-line width
+        let wrapSz = 9.5;
+        let nameLines = wrapText(allOfficerNames, font, wrapSz, 385);
+        while (wrapSz > 7.5 && nameLines.length > 2) {
+          wrapSz -= 0.5;
+          nameLines = wrapText(allOfficerNames, font, wrapSz, 385);
+        }
+        nameLines.forEach((line, idx) => {
+          p0.drawText(line, { x: c.newOfficersLabel.x, y: c.newOfficersLabel.y + 4 - idx * (wrapSz + 2), size: wrapSz, font, color: ink });
+        });
+      }
     }
-    p0.drawText(allOfficerNames, { x: c.newOfficersLabel.x, y: c.newOfficersLabel.y, size: namesSize, font, color: ink });
 
     order.forEach((role) => {
       const o = officers[role] || {};
       const row = c.rows[role];
       if (!row) return;
-      p0.drawText(String(o.name || '').slice(0, 28), { x: row.nameX, y: row.y, size: c.fontSize, font, color: ink });
-      p0.drawText(String(o.studentId || '').slice(0, 18), { x: row.idX, y: row.y, size: c.fontSize, font, color: ink });
+      drawFittedText(p0, o.name || '', { x: row.nameX, y: row.y, maxWidth: Math.max(120, row.idX - row.nameX - 10), font, maxSize: c.fontSize, minSize: 8, color: ink });
+      drawFittedText(p0, o.studentId || '', { x: row.idX, y: row.y, maxWidth: 150, font, maxSize: c.fontSize, minSize: 8, color: ink });
     });
 
     return pdfDoc.save();
   }
 
   const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([612, 792]);
+  let page = pdfDoc.addPage([612, 792]);
   const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
   const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
+  const gridBorder = rgb(0.84, 0.88, 0.92);
 
   page.drawRectangle({ x: 0, y: 722, width: 612, height: 70, color: teal });
   page.drawText('STUDENT CLUB / ORGANISATION OFFICER UPDATE FORM', { x: 54, y: 758, size: 13, font: bold, color: rgb(1, 1, 1) });
-  page.drawText(`Date: ${formatDateStr()}  ·  Club: ${club.name || ''}`, { x: 54, y: 738, size: 10, font, color: rgb(0.85, 0.98, 0.96) });
+  drawFittedText(page, `Date: ${formatDateStr()}  ·  Club: ${club.name || ''}`, { x: 54, y: 738, maxWidth: 504, font, maxSize: 10, minSize: 8, color: rgb(0.85, 0.98, 0.96) });
 
-  let y = 678;
-  page.drawRectangle({ x: 42, y: y - 6, width: 528, height: 24, color: rgb(0.12, 0.16, 0.23) });
-  page.drawText('Position', { x: 48, y: y + 2, size: 8.5, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Name', { x: 150, y: y + 2, size: 8.5, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Student ID #', { x: 268, y: y + 2, size: 8.5, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Contact #', { x: 350, y: y + 2, size: 8.5, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('E-Mail', { x: 432, y: y + 2, size: 8.5, font: bold, color: rgb(1, 1, 1) });
+  const oCols = [
+    { label: 'Position', x: 42, w: 96 },
+    { label: 'Name', x: 138, w: 120 },
+    { label: 'Student ID #', x: 258, w: 74 },
+    { label: 'Contact #', x: 332, w: 84 },
+    { label: 'E-Mail', x: 416, w: 154 },
+  ];
+  const oTableX = 42;
+  const oTableW = 528;
 
-  y -= 32;
+  let y = 696;
+  page.drawRectangle({ x: oTableX, y: y - 24, width: oTableW, height: 24, color: rgb(0.12, 0.16, 0.23) });
+  oCols.forEach((col) => {
+    page.drawText(col.label, { x: col.x + 6, y: y - 16, size: 8.5, font: bold, color: rgb(1, 1, 1) });
+  });
+  y -= 24;
+
   order.forEach((role, idx) => {
     const o = officers[role] || {};
-    page.drawRectangle({ x: 42, y: y - 8, width: 528, height: 30, borderColor: rgb(0.84, 0.88, 0.92), borderWidth: 0.6 });
-    page.drawText(labels[idx], { x: 48, y: y + 4, size: 8.5, font: bold, color: ink });
-    page.drawText(String(o.name || '').slice(0, 20), { x: 150, y: y + 4, size: 8.5, font, color: ink });
-    page.drawText(String(o.studentId || '').slice(0, 14), { x: 268, y: y + 4, size: 8.5, font, color: ink });
-    page.drawText(String(o.phone || '').slice(0, 15), { x: 350, y: y + 4, size: 8.5, font, color: ink });
-    page.drawText(String(o.email || '').slice(0, 26), { x: 432, y: y + 4, size: 8, font, color: ink });
-    y -= 30;
+    const posLines = wrapText(labels[idx], bold, 8.5, oCols[0].w - 12);
+    const nameLines = wrapText(o.name || '', font, 8.5, oCols[1].w - 12);
+    const idLines = wrapText(o.studentId || '', font, 8.5, oCols[2].w - 12);
+    const phoneLines = wrapText(o.phone || '', font, 8.5, oCols[3].w - 12);
+    const emailLines = wrapText(o.email || '', font, 8.5, oCols[4].w - 12);
+
+    const maxLines = Math.max(posLines.length, nameLines.length, idLines.length, phoneLines.length, emailLines.length, 1);
+    const lineH = 11.5;
+    const rowH = Math.max(28, 12 + maxLines * lineH);
+    const rowBottom = y - rowH;
+
+    if (idx % 2 === 1) {
+      page.drawRectangle({ x: oTableX, y: rowBottom, width: oTableW, height: rowH, color: rgb(0.97, 0.985, 0.985) });
+    }
+    page.drawRectangle({ x: oTableX, y: rowBottom, width: oTableW, height: rowH, borderColor: gridBorder, borderWidth: 0.6 });
+    oCols.slice(1).forEach((col) => {
+      page.drawLine({ start: { x: col.x, y: rowBottom }, end: { x: col.x, y }, thickness: 0.5, color: gridBorder });
+    });
+
+    const cellSets = [
+      { lines: posLines, col: oCols[0], f: bold },
+      { lines: nameLines, col: oCols[1], f: font },
+      { lines: idLines, col: oCols[2], f: font },
+      { lines: phoneLines, col: oCols[3], f: font },
+      { lines: emailLines, col: oCols[4], f: font },
+    ];
+    cellSets.forEach(({ lines, col, f }) => {
+      lines.forEach((line, lIdx) => {
+        page.drawText(line, { x: col.x + 6, y: y - 14 - lIdx * lineH, size: 8.5, font: f, color: ink });
+      });
+    });
+    y = rowBottom;
   });
 
   y -= 24;
@@ -813,7 +1009,7 @@ export async function buildCategoryPdf(payload, templateBase64 = null) {
     const c = PDF_COORDINATES.category;
     const ink = rgb(0.06, 0.1, 0.18);
 
-    p0.drawText(club.name || '', { x: c.clubName.x, y: c.clubName.y, size: c.clubName.size, font, color: ink });
+    drawFittedText(p0, club.name || '', { x: c.clubName.x, y: c.clubName.y, maxWidth: 295, font, maxSize: c.clubName.size, minSize: 8.5, color: ink });
     if (selectedIdx >= 0 && selectedIdx < c.checkboxYByIndex.length) {
       drawCheckmark(p0, c.checkboxX - 2, c.checkboxYByIndex[selectedIdx] - 1, 11, ink);
     }
@@ -948,42 +1144,112 @@ export async function buildEventsBudgetPdf(payload) {
   const events = (payload.events || []).filter((e) => e && e.title && e.title.trim());
 
   const pdfDoc = await PDFDocument.create();
-  const page = pdfDoc.addPage([612, 792]);
   const font = await pdfDoc.embedFont(StandardFonts.TimesRoman);
   const bold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
   const teal = rgb(0.06, 0.46, 0.43);
   const ink = rgb(0.08, 0.1, 0.14);
+  const rowBorder = rgb(0.85, 0.89, 0.92);
 
+  const tableX = 54;
+  const tableW = 504;
+  const cols = [
+    { label: 'Event / Activity', x: 54, w: 164 },
+    { label: 'Date(s)', x: 218, w: 92 },
+    { label: 'Description', x: 310, w: 160 },
+    { label: 'Est. Cost (TTD)', x: 470, w: 88 },
+  ];
+
+  let page = pdfDoc.addPage([612, 792]);
   page.drawRectangle({ x: 0, y: 724, width: 612, height: 68, color: teal });
   page.drawText('PROPOSED OUTLINE OF EVENTS & PROJECTED COSTS', { x: 54, y: 758, size: 13, font: bold, color: rgb(1, 1, 1) });
-  page.drawText(`${club.name || 'Student Club/Organisation'} · Academic Year Plan`, { x: 54, y: 738, size: 9.5, font, color: rgb(0.85, 0.98, 0.96) });
+  drawFittedText(page, `${club.name || 'Student Club/Organisation'} · Academic Year Plan`, {
+    x: 54,
+    y: 738,
+    maxWidth: 504,
+    font,
+    maxSize: 9.5,
+    minSize: 8,
+    color: rgb(0.85, 0.98, 0.96),
+  });
 
-  let y = 684;
-  page.drawRectangle({ x: 54, y: y - 6, width: 504, height: 24, color: rgb(0.12, 0.16, 0.23) });
-  page.drawText('Event / Activity', { x: 62, y: y + 2, size: 9, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Target Date', { x: 245, y: y + 2, size: 9, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Description', { x: 330, y: y + 2, size: 9, font: bold, color: rgb(1, 1, 1) });
-  page.drawText('Est. Cost (TTD)', { x: 472, y: y + 2, size: 9, font: bold, color: rgb(1, 1, 1) });
+  function drawTableHeader(targetPage, topY) {
+    targetPage.drawRectangle({ x: tableX, y: topY - 24, width: tableW, height: 24, color: rgb(0.12, 0.16, 0.23) });
+    cols.forEach((col) => {
+      targetPage.drawText(col.label, { x: col.x + 8, y: topY - 16, size: 9, font: bold, color: rgb(1, 1, 1) });
+    });
+    return topY - 24;
+  }
 
-  y -= 30;
+  let y = drawTableHeader(page, 702);
   let total = 0;
+
   events.forEach((ev, idx) => {
     const cost = Number(ev.cost) || 0;
     total += cost;
-    if (idx % 2 === 1) {
-      page.drawRectangle({ x: 54, y: y - 8, width: 504, height: 28, color: rgb(0.96, 0.98, 0.98) });
+
+    const startRaw = String(ev.startDate || ev.date || '').trim();
+    const endRaw = String(ev.endDate || '').trim();
+    let dateDisplay = '';
+    if (startRaw && endRaw && startRaw !== endRaw) {
+      dateDisplay = `${formatDateStr(startRaw)} to\n${formatDateStr(endRaw)}`;
+    } else if (startRaw) {
+      dateDisplay = formatDateStr(startRaw);
+    } else if (endRaw) {
+      dateDisplay = formatDateStr(endRaw);
     }
-    page.drawRectangle({ x: 54, y: y - 8, width: 504, height: 28, borderColor: rgb(0.85, 0.89, 0.92), borderWidth: 0.5 });
-    page.drawText(String(ev.title || '').slice(0, 28), { x: 62, y: y + 3, size: 9, font: bold, color: ink });
-    page.drawText(String(ev.date || '').slice(0, 14), { x: 245, y: y + 3, size: 9, font, color: ink });
-    page.drawText(String(ev.description || '').slice(0, 24), { x: 330, y: y + 3, size: 8.5, font, color: ink });
-    page.drawText(`$${cost.toFixed(2)}`, { x: 478, y: y + 3, size: 9, font: bold, color: ink });
-    y -= 28;
+
+    const titleLines = wrapText(ev.title || '', bold, 9.5, cols[0].w - 16);
+    const dateLines = wrapText(dateDisplay, font, 9, cols[1].w - 12);
+    const descLines = wrapText(ev.description || '', font, 9, cols[2].w - 16);
+    const costLines = wrapText(`$${cost.toFixed(2)}`, bold, 9.5, cols[3].w - 14);
+
+    const maxLines = Math.max(titleLines.length, dateLines.length, descLines.length, costLines.length, 1);
+    const lineH = 13;
+    const padTop = 9;
+    const padBottom = 8;
+    const rowH = Math.max(28, padTop + padBottom + maxLines * lineH);
+
+    // Start a fresh page if this wrapped row won't fit above bottom margin
+    if (y - rowH < 72) {
+      page = pdfDoc.addPage([612, 792]);
+      y = drawTableHeader(page, 742);
+    }
+
+    const rowBottom = y - rowH;
+    if (idx % 2 === 1) {
+      page.drawRectangle({ x: tableX, y: rowBottom, width: tableW, height: rowH, color: rgb(0.96, 0.98, 0.98) });
+    }
+    page.drawRectangle({ x: tableX, y: rowBottom, width: tableW, height: rowH, borderColor: rowBorder, borderWidth: 0.6 });
+    cols.slice(1).forEach((col) => {
+      page.drawLine({ start: { x: col.x, y: rowBottom }, end: { x: col.x, y }, thickness: 0.5, color: rowBorder });
+    });
+
+    const cellSets = [
+      { lines: titleLines, col: cols[0], f: bold, sz: 9.5, padX: 8 },
+      { lines: dateLines, col: cols[1], f: font, sz: 9, padX: 6 },
+      { lines: descLines, col: cols[2], f: font, sz: 9, padX: 8 },
+      { lines: costLines, col: cols[3], f: bold, sz: 9.5, padX: 8 },
+    ];
+    cellSets.forEach(({ lines, col, f, sz, padX }) => {
+      lines.forEach((line, lIdx) => {
+        page.drawText(line, { x: col.x + padX, y: y - padTop - sz + 1 - lIdx * lineH, size: sz, font: f, color: ink });
+      });
+    });
+
+    y = rowBottom;
   });
 
-  y -= 10;
-  page.drawRectangle({ x: 350, y: y - 6, width: 208, height: 26, color: rgb(0.94, 0.99, 0.98), borderColor: teal, borderWidth: 1 });
-  page.drawText(`TOTAL PROJECTED:  TT$${total.toFixed(2)}`, { x: 362, y: y + 3, size: 10, font: bold, color: teal });
+  if (y < 92) {
+    page = pdfDoc.addPage([612, 792]);
+    y = 740;
+  }
+
+  y -= 14;
+  const totalText = `TOTAL PROJECTED:  TT$${total.toFixed(2)}`;
+  const boxW = Math.max(208, bold.widthOfTextAtSize(totalText, 10) + 28);
+  const boxX = tableX + tableW - boxW;
+  page.drawRectangle({ x: boxX, y: y - 26, width: boxW, height: 26, color: rgb(0.94, 0.99, 0.98), borderColor: teal, borderWidth: 1 });
+  page.drawText(totalText, { x: boxX + 14, y: y - 17, size: 10, font: bold, color: teal });
 
   return pdfDoc.save();
 }

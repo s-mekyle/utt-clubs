@@ -60,13 +60,34 @@ function generateLocalKey(existing) {
   return 'CLB1-9999';
 }
 
-export function computeSummaryClient(payload = {}) {
+export function computeSummaryClient(payload = {}, statusOverride = 'Draft') {
   const club = payload.club || {};
   const officers = payload.officers || {};
   const pres = officers.president || {};
   const advisor = payload.advisor || {};
+  const con = payload.constitution || {};
   const members = Array.isArray(payload.members) ? payload.members : [];
+  const events = Array.isArray(payload.events) ? payload.events : [];
   const sigs = payload.signatures || {};
+
+  const allIds = PORTAL_CONFIG.DOCUMENTS.map((d) => d.id);
+  const isCustom = Array.isArray(payload.requiredDocs) && payload.requiredDocs.length > 0 && payload.requiredDocs.length < allIds.length;
+  const req = new Set(isCustom ? payload.requiredDocs : allIds);
+
+  const needsRoster = req.has('roster');
+  const needsAdvisor = req.has('advisor');
+  const needsAll5Officers = req.has('roster') || req.has('leader') || req.has('officers');
+  const needsPresOnly = !needsAll5Officers && req.has('recognition');
+  const needsOfficerId = req.has('officers');
+  const needsOfficerContact = req.has('roster');
+  const needsGpaConfirm = req.has('officers') || req.has('leader');
+  const needsAll5Sigs = req.has('leader');
+  const needsPresSigOnly = !needsAll5Sigs && req.has('recognition');
+  const needsEmail = req.has('email');
+  const needsCategory = req.has('category');
+  const needsPurpose = req.has('recognition') || req.has('constitution');
+  const needsConstitution = req.has('constitution');
+  const needsEvents = req.has('events');
 
   const officerRoles = ['president', 'vicePresident', 'secretary', 'treasurer', 'pro'];
   const filledOfficers = officerRoles.filter((r) => officers[r]?.name?.trim()).length;
@@ -74,32 +95,93 @@ export function computeSummaryClient(payload = {}) {
   const rosterCount = filledOfficers + filledGeneral;
 
   const signedOfficers = officerRoles.filter((r) => Boolean(sigs[r]?.dataUrl)).length;
-  const advisorMethod = advisor.signMethod === 'paper' ? 'Paper' : 'Online';
-  const advisorDone = advisorMethod === 'Paper' ? true : Boolean(sigs.advisor?.dataUrl);
+  const presSigned = Boolean(sigs.president?.dataUrl);
+  const advisorMethod = needsAdvisor ? (advisor.signMethod === 'paper' ? 'Paper' : 'Online') : 'N/A';
+  const advisorDone = !needsAdvisor ? true : (advisorMethod === 'Paper' ? true : Boolean(sigs.advisor?.dataUrl));
 
-  let score = 0;
-  if (club.name && club.purpose) score += 15;
-  score += Math.round((filledOfficers / 5) * 20);
-  score += Math.min(15, Math.round((rosterCount / 10) * 15));
-  if (advisor.name && advisor.phone) score += 15;
-  if (club.emailChoice1) score += 10;
-  score += Math.round((signedOfficers / 5) * 15);
-  if (advisorDone) score += 10;
+  const sigParts = [];
+  if (needsAll5Sigs) sigParts.push(`${signedOfficers}/5 Officers`);
+  else if (needsPresSigOnly) sigParts.push(`${presSigned ? '1/1' : '0/1'} President`);
+  if (needsAdvisor) sigParts.push(`Advisor: ${advisorMethod === 'Paper' ? 'Paper Print' : (advisorDone ? 'Signed Online' : 'Pending')}`);
+  const signatures = sigParts.length > 0 ? sigParts.join(' · ') : 'N/A';
+
+  let completion = '0%';
+  const isFinal = statusOverride === 'Submitted' || statusOverride === 'Approved';
+
+  if (isCustom) {
+    if (!payload.applicantEdited && !isFinal) {
+      completion = 'Not Started';
+    } else if (isFinal) {
+      completion = '100%';
+    } else if (typeof payload.applicantProgress === 'number' && !Number.isNaN(payload.applicantProgress)) {
+      completion = `${Math.max(0, Math.min(100, Math.round(payload.applicantProgress)))}%`;
+    } else {
+      let totalReq = 0;
+      let doneReq = 0;
+      totalReq++;
+      if (club.name?.trim() && (!needsCategory || club.category) && (!needsPurpose || club.purpose?.trim()) && (!needsEmail || club.emailChoice1?.trim())) doneReq++;
+      if (needsAll5Officers || needsPresOnly) {
+        totalReq++;
+        if (needsPresOnly) {
+          if (pres.name?.trim()) doneReq++;
+        } else {
+          const ok = officerRoles.every((r) => {
+            const o = officers[r] || {};
+            return Boolean(o.name?.trim()) && (!needsOfficerId || Boolean(o.studentId?.trim())) && (!needsOfficerContact || Boolean(o.phone?.trim() && o.email?.trim()));
+          }) && (!needsGpaConfirm || Boolean(payload.gpaConfirmed));
+          if (ok) doneReq++;
+        }
+      }
+      if (needsRoster) { totalReq++; if (rosterCount >= 10) doneReq++; }
+      if (needsAdvisor) { totalReq++; if (advisor.name?.trim() && advisor.campusAddress?.trim() && advisor.phone?.trim() && advisorDone) doneReq++; }
+      if (needsConstitution) {
+        totalReq++;
+        const conOk = con.mode === 'upload' ? Boolean(con.uploadedFile?.base64) : Boolean(con.preamble?.trim() && con.meetings?.trim() && con.elections?.trim());
+        if (conOk) doneReq++;
+      }
+      if (needsEvents) {
+        totalReq++;
+        const evOk = payload.eventsMode === 'upload' ? Boolean(payload.eventsUploadedFile?.base64) : events.some((e) => e?.title?.trim());
+        if (evOk) doneReq++;
+      }
+      if (needsAll5Sigs || needsPresSigOnly) {
+        totalReq++;
+        if ((needsAll5Sigs && signedOfficers === 5) || (needsPresSigOnly && presSigned)) doneReq++;
+      }
+      completion = `${totalReq > 0 ? Math.round((doneReq / totalReq) * 100) : 100}%`;
+    }
+  } else if (isFinal) {
+    completion = '100%';
+  } else {
+    let score = 0;
+    if (club.name && club.purpose) score += 15;
+    score += Math.round((filledOfficers / 5) * 20);
+    score += Math.min(15, Math.round((rosterCount / 10) * 15));
+    if (advisor.name && advisor.phone) score += 15;
+    if (club.emailChoice1) score += 10;
+    score += Math.round((signedOfficers / 5) * 15);
+    if (advisorDone && advisor.name && advisor.phone) score += 10;
+    completion = `${Math.min(100, score)}%`;
+  }
 
   return {
+    isCustom,
+    requiredDocsCount: isCustom ? payload.requiredDocs.length : allIds.length,
+    needsRoster,
+    needsAdvisor,
     clubName: club.name || '(Untitled Club)',
     presidentName: pres.name || '',
     presidentEmail: pres.email || '',
     presidentPhone: pres.phone || '',
-    advisorName: advisor.name || '',
+    advisorName: needsAdvisor ? (advisor.name || '') : '',
     advisorMethod,
-    rosterCount,
+    rosterCount: needsRoster ? rosterCount : 'N/A',
     signedOfficers,
     advisorDone,
-    signatures: `${signedOfficers}/5 Officers · Advisor: ${advisorMethod === 'Paper' ? 'Paper Print' : (advisorDone ? 'Signed Online' : 'Pending')}`,
-    emailChoice1: club.emailChoice1 ? `${club.emailChoice1}@we.utt.edu.tt` : '',
-    emailChoice2: club.emailChoice2 ? `${club.emailChoice2}@we.utt.edu.tt` : '',
-    completion: `${Math.min(100, score)}%`,
+    signatures,
+    emailChoice1: needsEmail && club.emailChoice1 ? `${club.emailChoice1}@we.utt.edu.tt` : '',
+    emailChoice2: needsEmail && club.emailChoice2 ? `${club.emailChoice2}@we.utt.edu.tt` : '',
+    completion,
   };
 }
 
@@ -213,11 +295,16 @@ export async function adminListApplications(username, passcode) {
   const db = readLocalDb();
   const applications = Object.values(db.applications)
     .map((rec) => {
-      const s = computeSummaryClient(rec.payload);
+      const st = rec.status || 'Draft';
+      const s = computeSummaryClient(rec.payload, st);
       return {
         applicationKey: rec.applicationKey,
-        status: rec.status || 'Draft',
-        completion: rec.status === 'Submitted' ? '100%' : s.completion,
+        status: st,
+        completion: s.completion,
+        isCustom: s.isCustom,
+        requiredDocsCount: s.requiredDocsCount,
+        needsRoster: s.needsRoster,
+        needsAdvisor: s.needsAdvisor,
         clubName: s.clubName,
         presidentName: s.presidentName,
         presidentEmail: s.presidentEmail,
