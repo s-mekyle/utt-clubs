@@ -2,7 +2,7 @@
  * API Client for Google Apps Script Backend
  * Falls back cleanly to Local Preview Mode (localStorage) when APPS_SCRIPT_URL is not yet configured.
  */
-import { PORTAL_CONFIG } from './config.js';
+import { PORTAL_CONFIG } from './config.js?v=14';
 
 const LOCAL_STORAGE_KEY = 'utt_club_portal_local_db_v1';
 

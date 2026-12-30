@@ -43,6 +43,19 @@ export const PORTAL_CONFIG = {
     },
   },
 
+  // All 9 Official Application Documents
+  DOCUMENTS: [
+    { id: 'recognition', label: '01. Request for Recognition', short: 'Recognition Request' },
+    { id: 'roster', label: '02. Membership Roster', short: 'Membership Roster' },
+    { id: 'advisor', label: '03. Advisor Letter of Agreement', short: 'Advisor Agreement' },
+    { id: 'leader', label: '04. Student Leader Agreement', short: 'Leader Agreement' },
+    { id: 'email', label: '05. Email Request', short: 'Email Request' },
+    { id: 'officers', label: '06. Officer Update Form', short: 'Officer Update' },
+    { id: 'category', label: '06b. Organization Category', short: 'Organization Category' },
+    { id: 'constitution', label: '07. Club Constitution', short: 'Club Constitution' },
+    { id: 'events', label: '08. Proposed Events & Budget', short: 'Events & Budget' },
+  ],
+
   // Organization Categories (from 06_Organization_Category.pdf)
   CLUB_CATEGORIES: [
     'PRE-PROFESSIONAL & ACADEMIC INTEREST',

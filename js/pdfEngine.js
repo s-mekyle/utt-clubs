@@ -8,8 +8,8 @@
  *   UTT-formatted fallback PDF so students and admins can preview, print, and submit seamlessly.
  * - Also generates Club Constitution and Proposed Events & Budget PDFs from the guided builders.
  */
-import { PDF_COORDINATES } from './pdfCoordinates.js?v=11';
-import { PORTAL_CONFIG } from './config.js?v=11';
+import { PDF_COORDINATES } from './pdfCoordinates.js?v=14';
+import { PORTAL_CONFIG } from './config.js?v=14';
 
 function getPdfLib() {
   if (!window.PDFLib) {
@@ -878,7 +878,32 @@ export async function buildConstitutionPdf(payload) {
   }
 
   page.drawRectangle({ x: 0, y: 724, width: 612, height: 68, color: teal });
-  page.drawText(`CONSTITUTION OF ${clubName.toUpperCase()}`, { x: 54, y: 758, size: 13, font: bold, color: rgb(1, 1, 1) });
+  let headerTitleMaxW = 504;
+  if (con.logoDataUrl) {
+    try {
+      const logoBytes = dataUrlToBytes(con.logoDataUrl);
+      if (logoBytes) {
+        const isJpg = con.logoDataUrl.startsWith('data:image/jpeg') || con.logoDataUrl.startsWith('data:image/jpg');
+        const logoImg = isJpg ? await pdfDoc.embedJpg(logoBytes) : await pdfDoc.embedPng(logoBytes);
+        const dims = logoImg.scaleToFit(54, 54);
+        page.drawImage(logoImg, {
+          x: 612 - 36 - dims.width,
+          y: 724 + (68 - dims.height) / 2,
+          width: dims.width,
+          height: dims.height,
+        });
+        headerTitleMaxW = 435;
+      }
+    } catch (err) {
+      console.warn('Could not embed club logo in Constitution:', err);
+    }
+  }
+  const titleText = `CONSTITUTION OF ${clubName.toUpperCase()}`;
+  let titleSize = 13;
+  while (titleSize > 9 && bold.widthOfTextAtSize(titleText, titleSize) > headerTitleMaxW) {
+    titleSize -= 0.5;
+  }
+  page.drawText(titleText, { x: 54, y: 758, size: titleSize, font: bold, color: rgb(1, 1, 1) });
   page.drawText('University of Trinidad and Tobago | Student Club / Organisation', { x: 54, y: 738, size: 9.5, font, color: rgb(0.85, 0.98, 0.96) });
   y = 694;
 
@@ -964,64 +989,82 @@ export async function buildEventsBudgetPdf(payload) {
 }
 
 // ============================================================================
-// BUILD COMPLETE SUBMISSION PACKET
+// BUILD COMPLETE SUBMISSION PACKET (Respects custom payload.requiredDocs if set)
 // ============================================================================
 export async function buildSubmissionPacket(payload, templates = {}) {
   const safeName = (payload.club?.name || 'Club').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+  const req = Array.isArray(payload.requiredDocs) && payload.requiredDocs.length > 0
+    ? new Set(payload.requiredDocs)
+    : new Set(PORTAL_CONFIG.DOCUMENTS.map((d) => d.id));
   const files = [];
 
-  const pdf1 = await buildRecognitionPdf(payload, templates.recognition?.base64 || null);
-  files.push({ filename: `01_Request_for_Recognition_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf1, base64: uint8ArrayToBase64(pdf1) });
-
-  const pdf2 = await buildRosterPdf(payload, templates.roster?.base64 || null);
-  files.push({ filename: `02_Membership_Roster_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf2, base64: uint8ArrayToBase64(pdf2) });
-
-  const pdf3 = await buildAdvisorPdf(payload, templates.advisor?.base64 || null);
-  files.push({ filename: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf3, base64: uint8ArrayToBase64(pdf3) });
-
-  // If advisor signed on paper and club uploaded a scan, include it too
-  if (payload.advisor?.signMethod === 'paper' && payload.advisor?.paperScan?.base64) {
-    files.push({
-      filename: `03b_Advisor_Signed_Scan_${payload.advisor.paperScan.name}`,
-      mimeType: payload.advisor.paperScan.mimeType || 'application/pdf',
-      base64: payload.advisor.paperScan.base64,
-    });
+  if (req.has('recognition')) {
+    const pdf1 = await buildRecognitionPdf(payload, templates.recognition?.base64 || null);
+    files.push({ filename: `01_Request_for_Recognition_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf1, base64: uint8ArrayToBase64(pdf1) });
   }
 
-  const pdf4 = await buildLeaderAgreementPdf(payload, templates.leader?.base64 || null);
-  files.push({ filename: `04_Student_Leader_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf4, base64: uint8ArrayToBase64(pdf4) });
-
-  const pdf5 = await buildEmailRequestPdf(payload, templates.email?.base64 || null);
-  files.push({ filename: `05_Email_Request_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf5, base64: uint8ArrayToBase64(pdf5) });
-
-  const pdf6 = await buildOfficerUpdatePdf(payload, templates.officers?.base64 || null);
-  files.push({ filename: `06_Officer_Update_Form_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf6, base64: uint8ArrayToBase64(pdf6) });
-
-  const pdf6b = await buildCategoryPdf(payload, templates.category?.base64 || null);
-  files.push({ filename: `06b_Organization_Category_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf6b, base64: uint8ArrayToBase64(pdf6b) });
-
-  // Constitution (uploaded or built)
-  if (payload.constitution?.mode === 'upload' && payload.constitution?.uploadedFile?.base64) {
-    files.push({
-      filename: `07_Constitution_${payload.constitution.uploadedFile.name}`,
-      mimeType: payload.constitution.uploadedFile.mimeType || 'application/pdf',
-      base64: payload.constitution.uploadedFile.base64,
-    });
-  } else {
-    const pdf7 = await buildConstitutionPdf(payload);
-    files.push({ filename: `07_Club_Constitution_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf7, base64: uint8ArrayToBase64(pdf7) });
+  if (req.has('roster')) {
+    const pdf2 = await buildRosterPdf(payload, templates.roster?.base64 || null);
+    files.push({ filename: `02_Membership_Roster_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf2, base64: uint8ArrayToBase64(pdf2) });
   }
 
-  // Events & Budget (uploaded or built)
-  if (payload.eventsMode === 'upload' && payload.eventsUploadedFile?.base64) {
-    files.push({
-      filename: `08_Proposed_Events_Budget_${payload.eventsUploadedFile.name}`,
-      mimeType: payload.eventsUploadedFile.mimeType || 'application/pdf',
-      base64: payload.eventsUploadedFile.base64,
-    });
-  } else {
-    const pdf8 = await buildEventsBudgetPdf(payload);
-    files.push({ filename: `08_Proposed_Events_and_Budget_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf8, base64: uint8ArrayToBase64(pdf8) });
+  if (req.has('advisor')) {
+    const pdf3 = await buildAdvisorPdf(payload, templates.advisor?.base64 || null);
+    files.push({ filename: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf3, base64: uint8ArrayToBase64(pdf3) });
+
+    if (payload.advisor?.signMethod === 'paper' && payload.advisor?.paperScan?.base64) {
+      files.push({
+        filename: `03b_Advisor_Signed_Scan_${payload.advisor.paperScan.name}`,
+        mimeType: payload.advisor.paperScan.mimeType || 'application/pdf',
+        base64: payload.advisor.paperScan.base64,
+      });
+    }
+  }
+
+  if (req.has('leader')) {
+    const pdf4 = await buildLeaderAgreementPdf(payload, templates.leader?.base64 || null);
+    files.push({ filename: `04_Student_Leader_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf4, base64: uint8ArrayToBase64(pdf4) });
+  }
+
+  if (req.has('email')) {
+    const pdf5 = await buildEmailRequestPdf(payload, templates.email?.base64 || null);
+    files.push({ filename: `05_Email_Request_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf5, base64: uint8ArrayToBase64(pdf5) });
+  }
+
+  if (req.has('officers')) {
+    const pdf6 = await buildOfficerUpdatePdf(payload, templates.officers?.base64 || null);
+    files.push({ filename: `06_Officer_Update_Form_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf6, base64: uint8ArrayToBase64(pdf6) });
+  }
+
+  if (req.has('category')) {
+    const pdf6b = await buildCategoryPdf(payload, templates.category?.base64 || null);
+    files.push({ filename: `06b_Organization_Category_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf6b, base64: uint8ArrayToBase64(pdf6b) });
+  }
+
+  if (req.has('constitution')) {
+    if (payload.constitution?.mode === 'upload' && payload.constitution?.uploadedFile?.base64) {
+      files.push({
+        filename: `07_Constitution_${payload.constitution.uploadedFile.name}`,
+        mimeType: payload.constitution.uploadedFile.mimeType || 'application/pdf',
+        base64: payload.constitution.uploadedFile.base64,
+      });
+    } else {
+      const pdf7 = await buildConstitutionPdf(payload);
+      files.push({ filename: `07_Club_Constitution_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf7, base64: uint8ArrayToBase64(pdf7) });
+    }
+  }
+
+  if (req.has('events')) {
+    if (payload.eventsMode === 'upload' && payload.eventsUploadedFile?.base64) {
+      files.push({
+        filename: `08_Proposed_Events_Budget_${payload.eventsUploadedFile.name}`,
+        mimeType: payload.eventsUploadedFile.mimeType || 'application/pdf',
+        base64: payload.eventsUploadedFile.base64,
+      });
+    } else {
+      const pdf8 = await buildEventsBudgetPdf(payload);
+      files.push({ filename: `08_Proposed_Events_and_Budget_${safeName}.pdf`, mimeType: 'application/pdf', bytes: pdf8, base64: uint8ArrayToBase64(pdf8) });
+    }
   }
 
   return files;

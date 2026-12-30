@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js?v=11';
+import { PORTAL_CONFIG } from './config.js?v=14';
 import {
   isLiveBackend,
   createApplication,
@@ -13,8 +13,8 @@ import {
   reportFileError,
   fetchAcademicEvents,
   updateDriveFiles,
-} from './api.js?v=11';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=11';
+} from './api.js?v=14';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=14';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -29,8 +29,8 @@ import {
   buildSubmissionPacket,
   triggerPdfDownload,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=11';
-import { renderAdminView } from './admin.js?v=11';
+} from './pdfEngine.js?v=14';
+import { renderAdminView } from './admin.js?v=14';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -105,6 +105,8 @@ function defaultPayload() {
       elections: 'Elections are held at least once per academic year by secret ballot of active members. Non-elected or interim officers may be appointed by the President with majority approval of the Executive Board (specific appointment procedures are detailed in the by-laws). Officers may be impeached and removed for neglect of duty or misconduct by a two-thirds majority vote. Mid-term vacancies are filled temporarily by Board appointment and permanently by special election within 30 days.',
       committees: 'Standing or ad-hoc committees may be formed or dissolved by the Executive Board. By-laws are established and amended by majority vote.',
       amendments: 'Amendments may be proposed by any active member and require a two-thirds vote. This constitution is established by a three-fourths majority vote.',
+      logoDataUrl: null,
+      logoName: '',
       uploadedFile: null,
     },
     eventsMode: 'builder',
@@ -113,6 +115,8 @@ function defaultPayload() {
       { title: 'Flagship Campus Workshop / Showcase', date: '', description: 'Main club activity for UTT students', cost: '0' },
     ],
     eventsUploadedFile: null,
+    requiredDocs: null, // null = all 9 docs; array of doc IDs = custom admin-created packet
+    adminMessage: '',
     signatures: {
       president: null,
       vicePresident: null,
@@ -206,6 +210,10 @@ function destroyActivePads() {
 
 // ---------- Global Escape Key Handler for All Modals & Popovers ----------
 function closeTopPopup() {
+  const createModal = document.getElementById('admin-create-modal');
+  if (createModal) { createModal.remove(); return true; }
+  const notesModal = document.getElementById('admin-notes-modal');
+  if (notesModal) { notesModal.remove(); return true; }
   const editModal = document.getElementById('admin-edit-modal');
   if (editModal) { editModal.remove(); return true; }
   const cpwModal = document.getElementById('admin-changepw-modal');
@@ -777,17 +785,138 @@ function openHelpModal() {
   document.body.appendChild(backdrop);
 }
 
+// ---------- Dynamic Required-Documents Plan ----------
+function getAppPlan(payload = state.payload) {
+  const allIds = PORTAL_CONFIG.DOCUMENTS.map((d) => d.id);
+  const hasCustomList = Array.isArray(payload?.requiredDocs) && payload.requiredDocs.length > 0;
+  const req = new Set(hasCustomList ? payload.requiredDocs : allIds);
+  const isCustom = hasCustomList && req.size < allIds.length;
+
+  const needsShortName = req.has('constitution');
+  const needsCategory = req.has('category');
+  const needsPurpose = req.has('recognition') || req.has('constitution');
+  const needsMembershipElig = req.has('recognition');
+  const needsEmail = req.has('email');
+
+  const needsAll5Officers = req.has('roster') || req.has('leader') || req.has('officers');
+  const needsPresidentOnly = !needsAll5Officers && req.has('recognition');
+  const needsOfficersStep = needsAll5Officers || needsPresidentOnly;
+  const needsOfficerId = req.has('officers');
+  const needsOfficerContact = req.has('roster');
+  const needsGpaConfirm = req.has('officers') || req.has('leader');
+
+  const needsRosterStep = req.has('roster');
+  const needsAdvisorStep = req.has('advisor');
+  const needsConstitution = req.has('constitution');
+  const needsEvents = req.has('events');
+  const needsStep5 = needsConstitution || needsEvents;
+
+  const needsAll5Sigs = req.has('leader');
+  const needsPresSigOnly = !needsAll5Sigs && req.has('recognition');
+  const needsSigsStep = needsAll5Sigs || needsPresSigOnly;
+
+  const activeSteps = [
+    { id: 1, label: needsEmail ? 'Club & Email' : 'Club Info' },
+  ];
+  if (needsOfficersStep) activeSteps.push({ id: 2, label: needsAll5Officers ? 'Officers (5)' : 'President' });
+  if (needsRosterStep) activeSteps.push({ id: 3, label: 'Roster (10+)' });
+  if (needsAdvisorStep) activeSteps.push({ id: 4, label: 'Advisor' });
+  if (needsStep5) {
+    const s5Label = needsConstitution && needsEvents ? 'Constitution' : (needsConstitution ? 'Constitution' : 'Events & Costs');
+    activeSteps.push({ id: 5, label: s5Label });
+  }
+  if (needsSigsStep) activeSteps.push({ id: 6, label: needsAll5Sigs ? 'Signatures' : 'Signature' });
+  activeSteps.push({ id: 7, label: 'Review' });
+
+  return {
+    isCustom,
+    req,
+    activeSteps,
+    needsShortName,
+    needsCategory,
+    needsPurpose,
+    needsMembershipElig,
+    needsEmail,
+    needsAll5Officers,
+    needsPresidentOnly,
+    needsOfficersStep,
+    needsOfficerId,
+    needsOfficerContact,
+    needsGpaConfirm,
+    needsRosterStep,
+    needsAdvisorStep,
+    needsConstitution,
+    needsEvents,
+    needsStep5,
+    needsAll5Sigs,
+    needsPresSigOnly,
+    needsSigsStep,
+  };
+}
+
+function compressLogoImage(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read logo image.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const renderAt = (maxDim, mime, quality) => {
+          const scale = Math.min(maxDim / img.width, maxDim / img.height, 1);
+          const w = Math.max(1, Math.round(img.width * scale));
+          const h = Math.max(1, Math.round(img.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (mime === 'image/jpeg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          return quality ? canvas.toDataURL(mime, quality) : canvas.toDataURL(mime);
+        };
+        // Keep logo crisp while staying well within Google Sheets' 50,000-char cell budget
+        let out = renderAt(180, 'image/png');
+        if (out.length > 18000) out = renderAt(130, 'image/png');
+        if (out.length > 18000) out = renderAt(160, 'image/jpeg', 0.82);
+        if (out.length > 18000) out = renderAt(120, 'image/jpeg', 0.72);
+        resolve(out);
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 // ---------- Validation & Live Stepper Sync ----------
 function getValidationChecklist() {
   const p = state.payload;
-  const clubOk = Boolean(p.club.name.trim() && p.club.category && p.club.purpose.trim() && p.club.emailChoice1.trim());
-  const officersOk = PORTAL_CONFIG.OFFICER_ROLES.every((r) => {
-    const o = p.officers[r.key] || {};
-    return o.name?.trim() && o.studentId?.trim() && extractLocalDigits(o.phone).length === 7 && o.email?.trim();
-  }) && Boolean(p.gpaConfirmed);
+  const plan = getAppPlan(p);
+
+  const clubOk = Boolean(
+    p.club.name.trim() &&
+    (!plan.needsCategory || p.club.category) &&
+    (!plan.needsPurpose || p.club.purpose.trim()) &&
+    (!plan.needsEmail || p.club.emailChoice1.trim())
+  );
+
+  let officersOk = true;
+  if (plan.needsPresidentOnly) {
+    officersOk = Boolean(p.officers.president?.name?.trim());
+  } else if (plan.needsAll5Officers) {
+    officersOk = PORTAL_CONFIG.OFFICER_ROLES.every((r) => {
+      const o = p.officers[r.key] || {};
+      const nameOk = Boolean(o.name?.trim());
+      const idOk = !plan.needsOfficerId || Boolean(o.studentId?.trim());
+      const contactOk = !plan.needsOfficerContact || (extractLocalDigits(o.phone).length === 7 && Boolean(o.email?.trim()));
+      return nameOk && idOk && contactOk;
+    }) && (!plan.needsGpaConfirm || Boolean(p.gpaConfirmed));
+  }
 
   const roster = buildFullRoster(p);
-  const rosterOk = roster.length >= PORTAL_CONFIG.MIN_ROSTER_MEMBERS;
+  const rosterOk = !plan.needsRosterStep || roster.length >= PORTAL_CONFIG.MIN_ROSTER_MEMBERS;
 
   const advisorInfoOk = Boolean(
     p.advisor.name?.trim() &&
@@ -797,20 +926,66 @@ function getValidationChecklist() {
   const advisorSignOk = p.advisor.signMethod === 'paper'
     ? true
     : Boolean(p.signatures.advisor?.dataUrl);
-  const advisorOk = advisorInfoOk && advisorSignOk;
+  const advisorOk = !plan.needsAdvisorStep || (advisorInfoOk && advisorSignOk);
 
-  const constitutionOk = p.constitution.mode === 'upload'
-    ? Boolean(p.constitution.uploadedFile?.base64)
-    : Boolean(p.constitution.preamble?.trim() && p.constitution.meetings?.trim() && p.constitution.elections?.trim());
+  const constitutionOk = !plan.needsConstitution || (
+    p.constitution.mode === 'upload'
+      ? Boolean(p.constitution.uploadedFile?.base64)
+      : Boolean(p.constitution.preamble?.trim() && p.constitution.meetings?.trim() && p.constitution.elections?.trim())
+  );
 
-  const eventsOk = p.eventsMode === 'upload'
-    ? Boolean(p.eventsUploadedFile?.base64)
-    : (p.events || []).some((e) => e.title?.trim());
+  const eventsOk = !plan.needsEvents || (
+    p.eventsMode === 'upload'
+      ? Boolean(p.eventsUploadedFile?.base64)
+      : (p.events || []).some((e) => e.title?.trim())
+  );
   const step5Ok = constitutionOk && eventsOk;
 
-  const officerSigsCount = PORTAL_CONFIG.OFFICER_ROLES.filter((r) => Boolean(p.signatures[r.key]?.dataUrl)).length;
-  const officerSigsOk = officerSigsCount === 5;
+  const requiredSigRoles = plan.needsAll5Sigs
+    ? PORTAL_CONFIG.OFFICER_ROLES
+    : (plan.needsPresSigOnly ? [PORTAL_CONFIG.OFFICER_ROLES[0]] : []);
+  const officerSigsCount = requiredSigRoles.filter((r) => Boolean(p.signatures[r.key]?.dataUrl)).length;
+  const officerSigsOk = officerSigsCount === requiredSigRoles.length;
 
+  const items = [
+    { label: plan.needsEmail ? 'Club Profile & UTT Email Request' : 'Club Profile Information', ok: clubOk, step: 1 },
+  ];
+  if (plan.needsOfficersStep) {
+    items.push({
+      label: plan.needsAll5Officers
+        ? `All 5 Executive Officers${plan.needsGpaConfirm ? ' + 2.0 GPA Confirmation' : ''}`
+        : 'President / Chairperson Details',
+      ok: officersOk,
+      step: 2,
+    });
+  }
+  if (plan.needsRosterStep) {
+    items.push({ label: `Membership Roster (${roster.length} / ${PORTAL_CONFIG.MIN_ROSTER_MEMBERS} minimum, incl. 5 officers)`, ok: rosterOk, step: 3 });
+  }
+  if (plan.needsAdvisorStep) {
+    items.push({
+      label: `Faculty Advisor Details (${p.advisor.signMethod === 'paper' ? 'Print & Sign on Paper' : (advisorSignOk ? 'Signed Online' : 'Awaiting Online Signature')})`,
+      ok: advisorOk,
+      step: 4,
+    });
+  }
+  if (plan.needsStep5) {
+    const s5Title = plan.needsConstitution && plan.needsEvents
+      ? 'Club Constitution & Proposed Events / Budget'
+      : (plan.needsConstitution ? 'Club Constitution' : 'Proposed Events & Budget');
+    items.push({ label: s5Title, ok: step5Ok, step: 5 });
+  }
+  if (plan.needsSigsStep) {
+    items.push({
+      label: plan.needsAll5Sigs
+        ? `Executive Officer Signatures (${officerSigsCount} / 5)`
+        : `President Signature (${officerSigsCount} / 1)`,
+      ok: officerSigsOk,
+      step: 6,
+    });
+  }
+
+  const completedCount = items.filter((i) => i.ok).length;
   const stepComplete = {
     1: clubOk,
     2: officersOk,
@@ -818,24 +993,15 @@ function getValidationChecklist() {
     4: advisorOk,
     5: step5Ok,
     6: officerSigsOk,
-    7: clubOk && officersOk && rosterOk && advisorOk && step5Ok && officerSigsOk,
+    7: completedCount === items.length,
   };
 
-  const items = [
-    { label: 'Club Profile & UTT Email Request', ok: clubOk, step: 1 },
-    { label: 'All 5 Executive Officers + 2.0 GPA Confirmation', ok: officersOk, step: 2 },
-    { label: `Membership Roster (${roster.length} / ${PORTAL_CONFIG.MIN_ROSTER_MEMBERS} minimum, incl. 5 officers)`, ok: rosterOk, step: 3 },
-    { label: `Faculty Advisor Details (${p.advisor.signMethod === 'paper' ? 'Print & Sign on Paper' : (advisorSignOk ? 'Signed Online' : 'Awaiting Online Signature')})`, ok: advisorOk, step: 4 },
-    { label: 'Club Constitution & Proposed Events / Budget', ok: step5Ok, step: 5 },
-    { label: `Executive Officer Signatures (${officerSigsCount} / 5)`, ok: officerSigsOk, step: 6 },
-  ];
-
-  const completedCount = items.filter((i) => i.ok).length;
   return {
     items,
+    plan,
     stepComplete,
     completedCount,
-    percent: Math.round((completedCount / items.length) * 100),
+    percent: items.length ? Math.round((completedCount / items.length) * 100) : 100,
     allReady: completedCount === items.length,
     rosterCount: roster.length,
     officerSigsCount,
@@ -845,15 +1011,18 @@ function getValidationChecklist() {
 function refreshWizardProgressUI() {
   if (state.view !== 'wizard') return;
   const check = getValidationChecklist();
+  const activeSteps = check.plan.activeSteps;
+  const activeIndex = Math.max(0, activeSteps.findIndex((s) => s.id === state.step));
+
   const bar = document.getElementById('wizard-progress-bar');
   if (bar) bar.style.width = `${Math.max(4, check.percent)}%`;
 
   const reqText = document.getElementById('wizard-req-counter');
   if (reqText) {
-    reqText.innerHTML = `Step ${state.step} of ${STEPS.length} · <strong class="text-spartan-700">${check.completedCount}/${check.items.length}</strong> requirements complete`;
+    reqText.innerHTML = `Step ${activeIndex + 1} of ${activeSteps.length} · <strong class="text-spartan-700">${check.completedCount}/${check.items.length}</strong> requirements complete`;
   }
 
-  STEPS.forEach((s) => {
+  activeSteps.forEach((s, idx) => {
     const btn = document.querySelector(`.step-nav-btn[data-step="${s.id}"]`);
     if (!btn) return;
     const isActive = state.step === s.id;
@@ -868,7 +1037,7 @@ function refreshWizardProgressUI() {
       badge.className = `step-badge w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
         isActive ? 'bg-white/20 text-white' : (isComplete ? 'bg-spartan-700 text-white' : 'bg-slate-100 text-slate-600')
       }`;
-      badge.textContent = isComplete ? '✓' : String(s.id);
+      badge.textContent = isComplete ? '✓' : String(idx + 1);
     }
   });
 }
@@ -1253,8 +1422,37 @@ function mergeWithDefaults(saved) {
 // ============================================================================
 function renderWizard(main) {
   const check = getValidationChecklist();
+  const plan = check.plan;
+  const activeSteps = plan.activeSteps;
+  if (!activeSteps.some((s) => s.id === state.step)) {
+    state.step = activeSteps[0].id;
+  }
+  const activeIdx = activeSteps.findIndex((s) => s.id === state.step);
+  const gridColsClass = activeSteps.length <= 2 ? 'grid-cols-2'
+    : (activeSteps.length === 3 ? 'grid-cols-3'
+      : (activeSteps.length === 4 ? 'grid-cols-2 sm:grid-cols-4'
+        : (activeSteps.length === 5 ? 'grid-cols-2 sm:grid-cols-5'
+          : (activeSteps.length === 6 ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6' : 'grid-cols-2 sm:grid-cols-4 lg:grid-cols-7'))));
+
+  const reqDocLabels = PORTAL_CONFIG.DOCUMENTS
+    .filter((d) => plan.req.has(d.id))
+    .map((d) => d.short);
+
   main.innerHTML = `
     <div class="max-w-5xl mx-auto px-4 sm:px-6 py-7 sm:py-9 animate-fade-in">
+      ${plan.isCustom ? `
+        <div class="mb-6 rounded-2xl bg-spartan-50 border border-spartan-200 p-4 shadow-xs">
+          <div class="flex flex-wrap items-center gap-2 text-xs font-bold text-spartan-900">
+            <span class="px-2.5 py-0.5 rounded-full bg-spartan-700 text-white text-[11px]">Custom Packet</span>
+            <span>Only ${reqDocLabels.length} document${reqDocLabels.length === 1 ? '' : 's'} requested for this application</span>
+          </div>
+          ${state.payload.adminMessage ? `<p class="text-xs text-spartan-900 mt-1.5 leading-relaxed">${esc(state.payload.adminMessage)}</p>` : ''}
+          <div class="flex flex-wrap gap-1.5 mt-2.5">
+            ${reqDocLabels.map((lbl) => `<span class="text-[11px] font-semibold bg-white border border-spartan-200 text-spartan-800 px-2.5 py-0.5 rounded-lg">${esc(lbl)}</span>`).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       ${state.showNewKeyBanner ? `
         <div class="mb-7 rounded-3xl bg-amber-50 border-2 border-amber-300 p-6 shadow-sm animate-scale-in">
           <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1299,9 +1497,9 @@ function renderWizard(main) {
         <div id="wizard-progress-bar" class="progress-fill h-full rounded-full bg-spartan-600" style="width: ${Math.max(4, check.percent)}%"></div>
       </div>
 
-      <!-- Stepper: Tick ONLY shows when that step is actually complete -->
-      <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 mb-6">
-        ${STEPS.map((s) => {
+      <!-- Stepper: Only shows steps needed for this application's required documents -->
+      <div class="grid ${gridColsClass} gap-2 mb-6">
+        ${activeSteps.map((s, idx) => {
           const isActive = state.step === s.id;
           const isComplete = Boolean(check.stepComplete[s.id]);
           return `
@@ -1310,7 +1508,7 @@ function renderWizard(main) {
             }">
               <span class="step-badge w-5 h-5 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${
                 isActive ? 'bg-white/20 text-white' : (isComplete ? 'bg-spartan-700 text-white' : 'bg-slate-100 text-slate-600')
-              }">${isComplete ? '✓' : s.id}</span>
+              }">${isComplete ? '✓' : idx + 1}</span>
               <span class="truncate">${s.label}</span>
             </button>
           `;
@@ -1321,15 +1519,15 @@ function renderWizard(main) {
 
       <!-- Bottom Nav -->
       <div class="mt-6 flex items-center justify-between gap-3">
-        <button id="btn-prev-step" ${state.step === 1 ? 'disabled' : ''}
+        <button id="btn-prev-step" ${activeIdx <= 0 ? 'disabled' : ''}
           class="px-5 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-sm font-semibold text-slate-700 shadow-sm transition">
           ← Previous
         </button>
         <div id="wizard-req-counter" class="text-xs font-medium text-slate-500 hidden sm:block">
-          Step ${state.step} of ${STEPS.length} · <strong class="text-spartan-700">${check.completedCount}/${check.items.length}</strong> requirements complete
+          Step ${activeIdx + 1} of ${activeSteps.length} · <strong class="text-spartan-700">${check.completedCount}/${check.items.length}</strong> requirements complete
         </div>
         <button id="btn-next-step"
-          class="${state.step < STEPS.length ? '' : 'invisible pointer-events-none'} btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-spartan-700 hover:bg-spartan-800 text-white text-sm font-display font-bold shadow-md">
+          class="${activeIdx < activeSteps.length - 1 ? '' : 'invisible pointer-events-none'} btn-primary inline-flex items-center gap-2 px-6 py-3 rounded-2xl bg-spartan-700 hover:bg-spartan-800 text-white text-sm font-display font-bold shadow-md">
           <span>Next Step</span>
           ${ICONS.arrowRight}
         </button>
@@ -1355,12 +1553,15 @@ function renderWizard(main) {
     else if (state.step === 6) renderStep6Signatures(body);
     else if (state.step === 7) renderStep7ReviewSubmit(body);
 
+    const curSteps = getAppPlan().activeSteps;
+    const idx = curSteps.findIndex((s) => s.id === state.step);
     const prevBtn = document.getElementById('btn-prev-step');
     const nextBtn = document.getElementById('btn-next-step');
-    if (prevBtn) prevBtn.disabled = state.step === 1;
+    if (prevBtn) prevBtn.disabled = idx <= 0;
     if (nextBtn) {
-      nextBtn.classList.toggle('invisible', state.step >= STEPS.length);
-      nextBtn.classList.toggle('pointer-events-none', state.step >= STEPS.length);
+      const isLast = idx >= curSteps.length - 1;
+      nextBtn.classList.toggle('invisible', isLast);
+      nextBtn.classList.toggle('pointer-events-none', isLast);
     }
     refreshWizardProgressUI();
   }
@@ -1392,10 +1593,14 @@ function renderWizard(main) {
   });
 
   document.getElementById('btn-prev-step')?.addEventListener('click', () => {
-    if (state.step > 1) switchWizardStep(state.step - 1);
+    const curSteps = getAppPlan().activeSteps;
+    const idx = curSteps.findIndex((s) => s.id === state.step);
+    if (idx > 0) switchWizardStep(curSteps[idx - 1].id);
   });
   document.getElementById('btn-next-step')?.addEventListener('click', () => {
-    if (state.step < STEPS.length) switchWizardStep(state.step + 1);
+    const curSteps = getAppPlan().activeSteps;
+    const idx = curSteps.findIndex((s) => s.id === state.step);
+    if (idx >= 0 && idx < curSteps.length - 1) switchWizardStep(curSteps[idx + 1].id);
   });
 
   const body = document.getElementById('wizard-step-body');
@@ -1406,191 +1611,201 @@ function renderWizard(main) {
 // ---------- STEP 1: CLUB PROFILE & EMAIL REQUEST ----------
 function renderStep1Club(el) {
   const c = state.payload.club;
+  const plan = getAppPlan();
   el.innerHTML = `
     <div class="space-y-6">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900">Club Profile &amp; UTT Email</h2>
+        <h2 class="font-display text-xl font-bold text-slate-900">${plan.needsEmail ? 'Club Profile &amp; UTT Email' : 'Club Information'}</h2>
       </div>
 
-      <div class="grid sm:grid-cols-2 gap-4">
+      <div class="grid ${plan.needsShortName ? 'sm:grid-cols-2' : ''} gap-4">
         <div>
           <label class="block text-xs font-semibold text-slate-700 mb-1.5">Club / Organisation Name *</label>
           <input id="f-club-name" type="text" value="${esc(c.name)}" placeholder="e.g. UTT Robotics & AI Society"
             class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm" />
         </div>
+        ${plan.needsShortName ? `
+          <div>
+            <label class="block text-xs font-semibold text-slate-700 mb-1.5">Short Name / Acronym</label>
+            <input id="f-club-short" type="text" value="${esc(c.shortName)}" placeholder="e.g. UTT-RAS"
+              class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm" />
+          </div>
+        ` : ''}
+      </div>
+
+      ${plan.needsCategory ? `
+        <div class="relative" id="cat-dropdown-root">
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Organization Category *</label>
+          <div class="relative flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
+            <input id="cat-search-input" type="text" autocomplete="off"
+              value="${esc(c.category)}"
+              placeholder="Type to search or select a category..."
+              class="w-full px-4 py-3 pr-10 text-sm bg-transparent focus:outline-none text-slate-900 placeholder:text-slate-400" />
+            <button type="button" id="cat-dropdown-toggle" tabindex="-1" class="absolute right-3 text-slate-400 hover:text-slate-600 transition" aria-label="Toggle categories">
+              ${ICONS.chevronDown}
+            </button>
+          </div>
+
+          <div id="cat-dropdown-panel"
+            class="hidden absolute left-0 right-0 mt-1.5 z-40 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scale-in">
+            <div id="cat-options-list" class="max-h-60 overflow-y-auto p-1.5 space-y-0.5"></div>
+          </div>
+        </div>
+      ` : ''}
+
+      ${plan.needsPurpose ? `
         <div>
-          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Short Name / Acronym</label>
-          <input id="f-club-short" type="text" value="${esc(c.shortName)}" placeholder="e.g. UTT-RAS"
-            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm" />
+          <label class="block text-xs font-semibold text-slate-700 mb-1.5">Club Purpose *</label>
+          <textarea id="f-club-purpose" rows="3" placeholder="Briefly describe your club's mission and goals..."
+            class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(c.purpose)}</textarea>
         </div>
-      </div>
+      ` : ''}
 
-      <div class="relative" id="cat-dropdown-root">
-        <label class="block text-xs font-semibold text-slate-700 mb-1.5">Organization Category *</label>
-        <div class="relative flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
-          <input id="cat-search-input" type="text" autocomplete="off"
-            value="${esc(c.category)}"
-            placeholder="Type to search or select a category..."
-            class="w-full px-4 py-3 pr-10 text-sm bg-transparent focus:outline-none text-slate-900 placeholder:text-slate-400" />
-          <button type="button" id="cat-dropdown-toggle" tabindex="-1" class="absolute right-3 text-slate-400 hover:text-slate-600 transition" aria-label="Toggle categories">
-            ${ICONS.chevronDown}
-          </button>
-        </div>
-
-        <div id="cat-dropdown-panel"
-          class="hidden absolute left-0 right-0 mt-1.5 z-40 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-scale-in">
-          <div id="cat-options-list" class="max-h-60 overflow-y-auto p-1.5 space-y-0.5"></div>
-        </div>
-      </div>
-
-      <div>
-        <label class="block text-xs font-semibold text-slate-700 mb-1.5">Club Purpose *</label>
-        <textarea id="f-club-purpose" rows="3" placeholder="Briefly describe your club's mission and goals..."
-          class="modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(c.purpose)}</textarea>
-      </div>
-
-      <div class="p-5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-        <label class="block text-xs font-semibold text-slate-700">Membership Eligibility *</label>
-        <div class="flex flex-wrap gap-5">
-          <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
-            <input type="radio" name="membershipType" value="open" ${c.membershipType !== 'other' ? 'checked' : ''} class="accent-spartan-700 w-4 h-4" />
-            <span>Open to all UTT students</span>
-          </label>
-          <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
-            <input type="radio" name="membershipType" value="other" ${c.membershipType === 'other' ? 'checked' : ''} class="accent-spartan-700 w-4 h-4" />
-            <span>Other</span>
-          </label>
-        </div>
-        <div id="membership-other-wrap" class="${c.membershipType === 'other' ? '' : 'hidden'}">
-          <input id="f-membership-other" type="text" value="${esc(c.membershipOther)}" placeholder="Specify membership criteria..."
-            class="modern-input w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm" />
-        </div>
-      </div>
-
-      <div class="pt-4 border-t border-slate-100">
-        <h3 class="font-display text-base font-bold text-slate-900 mb-3">Requested UTT Club Email</h3>
-        <div class="grid sm:grid-cols-2 gap-4">
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1.5">First Choice *</label>
-            <div class="flex rounded-xl border border-slate-200 overflow-hidden focus-within:ring-4 focus-within:ring-spartan-500/15 focus-within:border-spartan-600 transition">
-              <input id="f-email1" type="text" value="${esc(c.emailChoice1)}" placeholder="robotics.club"
-                class="flex-1 px-4 py-3 text-sm bg-slate-50 focus:bg-white focus:outline-none" />
-              <span class="bg-slate-100 text-slate-600 px-3.5 py-3 text-xs font-mono border-l border-slate-200 flex items-center">@we.utt.edu.tt</span>
-            </div>
+      ${plan.needsMembershipElig ? `
+        <div class="p-5 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+          <label class="block text-xs font-semibold text-slate-700">Membership Eligibility *</label>
+          <div class="flex flex-wrap gap-5">
+            <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+              <input type="radio" name="membershipType" value="open" ${c.membershipType !== 'other' ? 'checked' : ''} class="accent-spartan-700 w-4 h-4" />
+              <span>Open to all UTT students</span>
+            </label>
+            <label class="inline-flex items-center gap-2 text-sm cursor-pointer">
+              <input type="radio" name="membershipType" value="other" ${c.membershipType === 'other' ? 'checked' : ''} class="accent-spartan-700 w-4 h-4" />
+              <span>Other</span>
+            </label>
           </div>
-          <div>
-            <label class="block text-xs font-semibold text-slate-700 mb-1.5">Second Choice</label>
-            <div class="flex rounded-xl border border-slate-200 overflow-hidden focus-within:ring-4 focus-within:ring-spartan-500/15 focus-within:border-spartan-600 transition">
-              <input id="f-email2" type="text" value="${esc(c.emailChoice2)}" placeholder="utt.robotics"
-                class="flex-1 px-4 py-3 text-sm bg-slate-50 focus:bg-white focus:outline-none" />
-              <span class="bg-slate-100 text-slate-600 px-3.5 py-3 text-xs font-mono border-l border-slate-200 flex items-center">@we.utt.edu.tt</span>
+          <div id="membership-other-wrap" class="${c.membershipType === 'other' ? '' : 'hidden'}">
+            <input id="f-membership-other" type="text" value="${esc(c.membershipOther)}" placeholder="Specify membership criteria..."
+              class="modern-input w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm" />
+          </div>
+        </div>
+      ` : ''}
+
+      ${plan.needsEmail ? `
+        <div class="pt-4 border-t border-slate-100">
+          <h3 class="font-display text-base font-bold text-slate-900 mb-3">Requested UTT Club Email</h3>
+          <div class="grid sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">First Choice *</label>
+              <div class="flex rounded-xl border border-slate-200 overflow-hidden focus-within:ring-4 focus-within:ring-spartan-500/15 focus-within:border-spartan-600 transition">
+                <input id="f-email1" type="text" value="${esc(c.emailChoice1)}" placeholder="robotics.club"
+                  class="flex-1 px-4 py-3 text-sm bg-slate-50 focus:bg-white focus:outline-none" />
+                <span class="bg-slate-100 text-slate-600 px-3.5 py-3 text-xs font-mono border-l border-slate-200 flex items-center">@we.utt.edu.tt</span>
+              </div>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Second Choice</label>
+              <div class="flex rounded-xl border border-slate-200 overflow-hidden focus-within:ring-4 focus-within:ring-spartan-500/15 focus-within:border-spartan-600 transition">
+                <input id="f-email2" type="text" value="${esc(c.emailChoice2)}" placeholder="utt.robotics"
+                  class="flex-1 px-4 py-3 text-sm bg-slate-50 focus:bg-white focus:outline-none" />
+                <span class="bg-slate-100 text-slate-600 px-3.5 py-3 text-xs font-mono border-l border-slate-200 flex items-center">@we.utt.edu.tt</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      ` : ''}
     </div>
   `;
 
   el.querySelector('#f-club-name').addEventListener('input', (e) => { state.payload.club.name = e.target.value; scheduleAutoSave(); });
-  el.querySelector('#f-club-short').addEventListener('input', (e) => { state.payload.club.shortName = e.target.value; scheduleAutoSave(); });
+  el.querySelector('#f-club-short')?.addEventListener('input', (e) => { state.payload.club.shortName = e.target.value; scheduleAutoSave(); });
 
-  // Inline searchable Organization Category combobox
+  // Inline searchable Organization Category combobox (when category doc is required)
   const catRoot = el.querySelector('#cat-dropdown-root');
-  const catToggle = el.querySelector('#cat-dropdown-toggle');
-  const catPanel = el.querySelector('#cat-dropdown-panel');
-  const catSearch = el.querySelector('#cat-search-input');
-  const catList = el.querySelector('#cat-options-list');
+  if (catRoot) {
+    const catToggle = el.querySelector('#cat-dropdown-toggle');
+    const catPanel = el.querySelector('#cat-dropdown-panel');
+    const catSearch = el.querySelector('#cat-search-input');
+    const catList = el.querySelector('#cat-options-list');
 
-  function renderCategoryOptions(query = '') {
-    const q = query.trim().toLowerCase();
-    const matches = PORTAL_CONFIG.CLUB_CATEGORIES.filter((cat) => !q || cat.toLowerCase().includes(q));
-    if (matches.length === 0) {
-      catList.innerHTML = `<div class="px-3 py-4 text-center text-xs text-slate-400">No matching categories found.</div>`;
-      return;
-    }
-    catList.innerHTML = matches.map((cat) => {
-      const selected = state.payload.club.category === cat;
-      return `
-        <button type="button" data-cat="${esc(cat)}"
-          class="cat-opt-btn w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-left transition ${
-            selected
-              ? 'bg-spartan-50 text-spartan-900'
-              : 'text-slate-700 hover:bg-slate-100'
-          }">
-          <span>${esc(cat)}</span>
-          ${selected ? `<span class="text-spartan-700 font-bold">✓</span>` : ''}
-        </button>
-      `;
-    }).join('');
+    function renderCategoryOptions(query = '') {
+      const q = query.trim().toLowerCase();
+      const matches = PORTAL_CONFIG.CLUB_CATEGORIES.filter((cat) => !q || cat.toLowerCase().includes(q));
+      if (matches.length === 0) {
+        catList.innerHTML = `<div class="px-3 py-4 text-center text-xs text-slate-400">No matching categories found.</div>`;
+        return;
+      }
+      catList.innerHTML = matches.map((cat) => {
+        const selected = state.payload.club.category === cat;
+        return `
+          <button type="button" data-cat="${esc(cat)}"
+            class="cat-opt-btn w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-xs font-semibold text-left transition ${
+              selected
+                ? 'bg-spartan-50 text-spartan-900'
+                : 'text-slate-700 hover:bg-slate-100'
+            }">
+            <span>${esc(cat)}</span>
+            ${selected ? `<span class="text-spartan-700 font-bold">✓</span>` : ''}
+          </button>
+        `;
+      }).join('');
 
-    catList.querySelectorAll('.cat-opt-btn').forEach((btn) => {
-      btn.addEventListener('mousedown', (e) => {
-        e.preventDefault();
-        state.payload.club.category = btn.dataset.cat;
-        catSearch.value = btn.dataset.cat;
-        catPanel.classList.add('hidden');
-        scheduleAutoSave();
+      catList.querySelectorAll('.cat-opt-btn').forEach((btn) => {
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          state.payload.club.category = btn.dataset.cat;
+          catSearch.value = btn.dataset.cat;
+          catPanel.classList.add('hidden');
+          scheduleAutoSave();
+        });
       });
+    }
+
+    function openCatPanel(showAll = false) {
+      renderCategoryOptions(showAll ? '' : catSearch.value);
+      catPanel.classList.remove('hidden');
+    }
+
+    catSearch.addEventListener('focus', () => {
+      openCatPanel(catSearch.value === state.payload.club.category);
+    });
+    catSearch.addEventListener('input', () => openCatPanel(false));
+    catToggle.addEventListener('click', () => {
+      if (catPanel.classList.contains('hidden')) {
+        catSearch.focus();
+        openCatPanel(true);
+      } else {
+        catPanel.classList.add('hidden');
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!catRoot.contains(e.target)) {
+        catPanel.classList.add('hidden');
+        if (catSearch.value !== state.payload.club.category) {
+          catSearch.value = state.payload.club.category || '';
+        }
+      }
     });
   }
 
-  function openCatPanel(showAll = false) {
-    renderCategoryOptions(showAll ? '' : catSearch.value);
-    catPanel.classList.remove('hidden');
-  }
-
-  catSearch.addEventListener('focus', () => {
-    // Show all options when focusing an already-selected value so user can easily switch or type to filter
-    openCatPanel(catSearch.value === state.payload.club.category);
-  });
-
-  catSearch.addEventListener('input', () => {
-    openCatPanel(false);
-  });
-
-  catToggle.addEventListener('click', () => {
-    if (catPanel.classList.contains('hidden')) {
-      catSearch.focus();
-      openCatPanel(true);
-    } else {
-      catPanel.classList.add('hidden');
-    }
-  });
-
-  document.addEventListener('click', (e) => {
-    if (!catRoot.contains(e.target)) {
-      catPanel.classList.add('hidden');
-      // Keep displayed text in sync with the actual selected category
-      if (catSearch.value !== state.payload.club.category) {
-        catSearch.value = state.payload.club.category || '';
-      }
-    }
-  });
-  el.querySelector('#f-club-purpose').addEventListener('input', (e) => { state.payload.club.purpose = e.target.value; scheduleAutoSave(); });
-  el.querySelector('#f-membership-other').addEventListener('input', (e) => { state.payload.club.membershipOther = e.target.value; scheduleAutoSave(); });
-  el.querySelector('#f-email1').addEventListener('input', (e) => { state.payload.club.emailChoice1 = e.target.value.replace(/@.*/, ''); scheduleAutoSave(); });
-  el.querySelector('#f-email2').addEventListener('input', (e) => { state.payload.club.emailChoice2 = e.target.value.replace(/@.*/, ''); scheduleAutoSave(); });
+  el.querySelector('#f-club-purpose')?.addEventListener('input', (e) => { state.payload.club.purpose = e.target.value; scheduleAutoSave(); });
+  el.querySelector('#f-membership-other')?.addEventListener('input', (e) => { state.payload.club.membershipOther = e.target.value; scheduleAutoSave(); });
+  el.querySelector('#f-email1')?.addEventListener('input', (e) => { state.payload.club.emailChoice1 = e.target.value.replace(/@.*/, ''); scheduleAutoSave(); });
+  el.querySelector('#f-email2')?.addEventListener('input', (e) => { state.payload.club.emailChoice2 = e.target.value.replace(/@.*/, ''); scheduleAutoSave(); });
 
   el.querySelectorAll('input[name="membershipType"]').forEach((r) => {
     r.addEventListener('change', (e) => {
       state.payload.club.membershipType = e.target.value;
-      el.querySelector('#membership-other-wrap').classList.toggle('hidden', e.target.value !== 'other');
+      el.querySelector('#membership-other-wrap')?.classList.toggle('hidden', e.target.value !== 'other');
       scheduleAutoSave();
     });
   });
 }
 
-// ---------- STEP 2: EXECUTIVE OFFICERS (5) ----------
+// ---------- STEP 2: EXECUTIVE OFFICERS ----------
 function renderStep2Officers(el) {
+  const plan = getAppPlan();
+  const rolesToShow = plan.needsAll5Officers ? PORTAL_CONFIG.OFFICER_ROLES : [PORTAL_CONFIG.OFFICER_ROLES[0]];
+
   el.innerHTML = `
     <div class="space-y-5">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900">Executive Officers (5 Required)</h2>
-        <p class="text-xs text-slate-500 mt-1">Auto-included as rows 1 to 5 on your Membership Roster.</p>
+        <h2 class="font-display text-xl font-bold text-slate-900">${plan.needsAll5Officers ? 'Executive Officers (5 Required)' : 'President / Chairperson'}</h2>
+        ${plan.needsRosterStep ? `<p class="text-xs text-slate-500 mt-1">Auto-included as rows 1 to 5 on your Membership Roster.</p>` : ''}
       </div>
 
       <div class="space-y-4">
-        ${PORTAL_CONFIG.OFFICER_ROLES.map((role, idx) => {
+        ${rolesToShow.map((role, idx) => {
           const o = state.payload.officers[role.key] || {};
           return `
             <div class="rounded-2xl border border-slate-200 p-5 bg-slate-50/70 hover:border-spartan-400 transition stagger-${Math.min(idx + 1, 4)}">
@@ -1600,46 +1815,52 @@ function renderStep2Officers(el) {
                   ${role.duties}
                 </p>
               </div>
-              <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div>
-                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Full Name</label>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div class="${!plan.needsOfficerId && !plan.needsOfficerContact ? 'sm:col-span-2' : ''}">
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Full Name *</label>
                   <input data-role="${role.key}" data-field="name" type="text" value="${esc(o.name)}" placeholder="Full Name"
                     class="officer-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
                 </div>
-                <div>
-                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Student ID #</label>
-                  <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Student ID #"
-                    class="officer-id-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono" />
-                </div>
-                <div>
-                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Contact Number</label>
-                  ${renderMaskedPhoneInput({
-                    attrs: `data-role="${role.key}"`,
-                    value: o.phone,
-                  })}
-                </div>
-                <div>
-                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Email</label>
-                  ${renderDomainEmailInput({
-                    attrs: `data-role="${role.key}"`,
-                    value: o.email,
-                    domain: 'we.utt.edu.tt',
-                    placeholder: 'first.last',
-                    inputClass: 'officer-email-input',
-                  })}
-                </div>
+                ${plan.needsOfficerId ? `
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Student ID # *</label>
+                    <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Student ID #"
+                      class="officer-id-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono" />
+                  </div>
+                ` : ''}
+                ${plan.needsOfficerContact ? `
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Contact Number *</label>
+                    ${renderMaskedPhoneInput({
+                      attrs: `data-role="${role.key}"`,
+                      value: o.phone,
+                    })}
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Email *</label>
+                    ${renderDomainEmailInput({
+                      attrs: `data-role="${role.key}"`,
+                      value: o.email,
+                      domain: 'we.utt.edu.tt',
+                      placeholder: 'firstname.lastname123',
+                      inputClass: 'officer-email-input',
+                    })}
+                  </div>
+                ` : ''}
               </div>
             </div>
           `;
         }).join('')}
       </div>
 
-      <label class="flex items-start gap-3 p-4 rounded-2xl bg-spartan-50 border border-spartan-200 cursor-pointer hover:bg-spartan-100/60 transition">
-        <input id="f-gpa-confirm" type="checkbox" ${state.payload.gpaConfirmed ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-spartan-700" />
-        <span class="text-xs text-spartan-950 leading-relaxed">
-          <strong>Academic Eligibility Confirmation:</strong> We confirm that all 5 executive officers have earned and maintain a cumulative <strong>2.0 GPA or above</strong>, are not on academic or disciplinary probation, and no single student holds both President and Treasurer simultaneously.
-        </span>
-      </label>
+      ${plan.needsGpaConfirm ? `
+        <label class="flex items-start gap-3 p-4 rounded-2xl bg-spartan-50 border border-spartan-200 cursor-pointer hover:bg-spartan-100/60 transition">
+          <input id="f-gpa-confirm" type="checkbox" ${state.payload.gpaConfirmed ? 'checked' : ''} class="mt-0.5 w-4 h-4 accent-spartan-700" />
+          <span class="text-xs text-spartan-950 leading-relaxed">
+            <strong>Academic Eligibility Confirmation:</strong> We confirm that all 5 executive officers have earned and maintain a cumulative <strong>2.0 GPA or above</strong>, are not on academic or disciplinary probation, and no single student holds both President and Treasurer simultaneously.
+          </span>
+        </label>
+      ` : ''}
     </div>
   `;
 
@@ -1669,21 +1890,12 @@ function renderStep2Officers(el) {
     },
   });
 
-  el.querySelectorAll('.member-email-inp').forEach((inp) => {
-    inp.addEventListener('input', (e) => {
-      const clean = stripEmailDomain(e.target.value);
-      if (e.target.value !== clean) e.target.value = clean;
-      state.payload.members[Number(e.target.dataset.idx)].email = buildDomainEmail(clean, 'we.utt.edu.tt');
-      scheduleAutoSave();
-    });
-  });
-
   wireMaskedPhoneInputs(el, (inp, val) => {
     state.payload.officers[inp.dataset.role].phone = val;
     scheduleAutoSave();
   });
 
-  el.querySelector('#f-gpa-confirm').addEventListener('change', (e) => {
+  el.querySelector('#f-gpa-confirm')?.addEventListener('change', (e) => {
     state.payload.gpaConfirmed = e.target.checked;
     scheduleAutoSave();
   });
@@ -1715,11 +1927,12 @@ function renderStep3Roster(el) {
         </div>
         <div class="divide-y divide-spartan-100/80 text-xs">
           ${officers.map((o, i) => `
-            <div class="grid grid-cols-12 gap-2 px-4 py-3 items-center">
-              <div class="col-span-1 font-bold text-spartan-700">${i + 1}.</div>
-              <div class="col-span-4 font-medium text-slate-800">${esc(o.name || '(Missing: fill in Step 2)')} <span class="text-spartan-700 font-semibold">(${o.role})</span></div>
-              <div class="col-span-3 text-slate-600 font-mono">${esc(o.phone || '-')}</div>
-              <div class="col-span-4 text-slate-600 truncate">${esc(o.email || '-')}</div>
+            <div class="px-4 py-3 flex flex-col sm:grid sm:grid-cols-12 gap-1 sm:gap-2 sm:items-center">
+              <div class="sm:col-span-4 font-medium text-slate-800">
+                <span class="font-bold text-spartan-700 mr-1.5">${i + 1}.</span>${esc(o.name || '(Missing: fill in Step 2)')} <span class="text-spartan-700 font-semibold">(${o.role})</span>
+              </div>
+              <div class="sm:col-span-3 text-slate-600 font-mono pl-4 sm:pl-0">${esc(o.phone || '-')}</div>
+              <div class="sm:col-span-5 text-slate-600 break-all pl-4 sm:pl-0">${esc(o.email || '-')}</div>
             </div>
           `).join('')}
         </div>
@@ -1733,36 +1946,37 @@ function renderStep3Roster(el) {
           </button>
         </div>
 
-        <div class="hidden sm:grid grid-cols-12 gap-2 px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-          <div class="col-span-1 text-center">#</div>
-          <div class="col-span-4">Full Name</div>
-          <div class="col-span-3">Phone Number</div>
-          <div class="col-span-3">Email Address</div>
-          <div class="col-span-1"></div>
-        </div>
-
-        <div id="member-rows" class="space-y-2.5">
+        <div id="member-rows" class="space-y-3">
           ${state.payload.members.map((m, idx) => `
-            <div class="grid grid-cols-12 gap-2 items-center">
-              <div class="col-span-1 text-xs font-bold text-slate-500 text-center">${idx + 6}.</div>
-              <input data-idx="${idx}" data-field="name" type="text" value="${esc(m.name)}" placeholder="Member Full Name"
-                class="member-inp modern-input col-span-11 sm:col-span-4 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
-              <div class="col-span-6 sm:col-span-3">
-                ${renderMaskedPhoneInput({
-                  attrs: `data-idx="${idx}"`,
-                  value: m.phone,
-                })}
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 space-y-3">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-bold text-spartan-800 bg-spartan-50 border border-spartan-200 px-2.5 py-0.5 rounded-lg">Member #${idx + 6}</span>
+                <button data-del="${idx}" class="member-del text-xs text-rose-600 hover:bg-rose-50 px-2.5 py-1 rounded-lg font-semibold transition">Remove</button>
               </div>
-              <div class="col-span-5 sm:col-span-3">
-                ${renderDomainEmailInput({
-                  attrs: `data-idx="${idx}"`,
-                  value: m.email,
-                  domain: 'we.utt.edu.tt',
-                  placeholder: 'first.last',
-                  inputClass: 'member-email-inp',
-                })}
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Full Name</label>
+                  <input data-idx="${idx}" data-field="name" type="text" value="${esc(m.name)}" placeholder="Member Full Name"
+                    class="member-inp modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                </div>
+                <div>
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Phone Number</label>
+                  ${renderMaskedPhoneInput({
+                    attrs: `data-idx="${idx}"`,
+                    value: m.phone,
+                  })}
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Email</label>
+                  ${renderDomainEmailInput({
+                    attrs: `data-idx="${idx}"`,
+                    value: m.email,
+                    domain: 'we.utt.edu.tt',
+                    placeholder: 'firstname.lastname123',
+                    inputClass: 'member-email-inp',
+                  })}
+                </div>
               </div>
-              <button data-del="${idx}" class="member-del col-span-1 text-xs text-rose-600 hover:bg-rose-50 py-2.5 rounded-xl font-semibold transition">✕</button>
             </div>
           `).join('')}
         </div>
@@ -2020,139 +2234,164 @@ function renderStep4Advisor(el) {
   }
 }
 
-// ---------- STEP 5: CONSTITUTION & PROPOSED EVENTS / BUDGET ----------
+// ---------- STEP 5: CONSTITUTION (WITH OPTIONAL CLUB LOGO) & PROPOSED EVENTS / BUDGET ----------
 function renderStep5ConstitutionEvents(el) {
-  fetchAcademicEvents(); // Prefetch UTT Academic Calendar so the date picker opens instantly
+  const plan = getAppPlan();
+  if (plan.needsEvents) fetchAcademicEvents();
   const con = state.payload.constitution;
   const calcTotal = () => (state.payload.events || []).reduce((sum, e) => sum + (Number(e.cost) || 0), 0);
 
   el.innerHTML = `
     <div class="space-y-8">
-      <div class="space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h2 class="font-display text-xl font-bold text-slate-900">1. Club Constitution</h2>
-          <div class="inline-flex rounded-xl bg-slate-100 p-1">
-            <button id="con-mode-builder" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${con.mode === 'builder' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Guided Builder</button>
-            <button id="con-mode-upload" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${con.mode === 'upload' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Upload Own File</button>
+      ${plan.needsConstitution ? `
+        <div class="space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 class="font-display text-xl font-bold text-slate-900">${plan.needsEvents ? '1. Club Constitution' : 'Club Constitution'}</h2>
+            <div class="inline-flex rounded-xl bg-slate-100 p-1">
+              <button id="con-mode-builder" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${con.mode === 'builder' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Guided Builder</button>
+              <button id="con-mode-upload" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${con.mode === 'upload' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Upload Own File</button>
+            </div>
           </div>
+
+          ${con.mode === 'builder' ? `
+            <!-- Optional Club Logo Upload (appears in the generated Constitution header) -->
+            <div class="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div class="flex items-center gap-3.5 min-w-0">
+                ${con.logoDataUrl
+                  ? `<img src="${con.logoDataUrl}" alt="Club Logo Preview" class="w-12 h-12 rounded-xl object-contain bg-white border border-slate-200 p-1 shrink-0" />`
+                  : `<div class="w-12 h-12 rounded-xl bg-white border border-dashed border-slate-300 flex items-center justify-center text-slate-400 text-[10px] font-bold shrink-0">LOGO</div>`}
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-slate-800">Club / Organisation Logo <span class="font-normal text-slate-500">(Optional)</span></div>
+                  <div class="text-[11px] text-slate-500 truncate">${con.logoName ? `Uploaded: ${esc(con.logoName)}` : 'PNG or JPG displayed on your Constitution header.'}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <label class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-spartan-500 text-xs font-semibold text-slate-700 cursor-pointer transition shadow-xs">
+                  ${ICONS.upload}<span>${con.logoDataUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                  <input id="f-con-logo" type="file" accept="image/png,image/jpeg,image/webp" class="hidden" />
+                </label>
+                ${con.logoDataUrl ? `<button type="button" id="btn-clear-con-logo" class="text-xs font-semibold text-rose-600 hover:underline px-1.5">Remove</button>` : ''}
+              </div>
+            </div>
+
+            <div class="grid sm:grid-cols-2 gap-4">
+              <div class="sm:col-span-2">
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Preamble (2 to 3 sentences) *</label>
+                <textarea data-con="preamble" rows="2" placeholder="We, the students of UTT, establish this club to..."
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.preamble)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 3: Membership Criteria &amp; Revocation</label>
+                <textarea data-con="membershipCriteria" rows="3"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.membershipCriteria)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 4: Meetings, Quorum &amp; Voting</label>
+                <textarea data-con="meetings" rows="3"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.meetings)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 5: Officers, Terms &amp; Limits</label>
+                <textarea data-con="officers" rows="3"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.officers)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 6: Elections, Appointments, Vacancies &amp; Removal</label>
+                <textarea data-con="elections" rows="4"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.elections)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Articles 7 &amp; 8: Committees &amp; By-Laws</label>
+                <textarea data-con="committees" rows="2"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.committees)}</textarea>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-700 mb-1.5">Articles 9 &amp; 10: Amendments &amp; Ratification</label>
+                <textarea data-con="amendments" rows="2"
+                  class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.amendments)}</textarea>
+              </div>
+            </div>
+            <div class="rounded-2xl bg-spartan-50 border border-spartan-200 p-3 text-xs text-spartan-900">
+              <strong>Auto-included:</strong> Articles 1 &amp; 2 (Club Name &amp; Purpose from Step 1), plus mandatory UTT non-discrimination &amp; Student Guild compliance clauses.
+            </div>
+          ` : `
+            <div class="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-7 text-center space-y-2.5">
+              <p class="text-sm font-semibold text-slate-700">Upload your Club Constitution (PDF or DOCX)</p>
+              <input id="f-con-upload" type="file" accept=".pdf,.doc,.docx" class="text-xs text-slate-600" />
+              ${con.uploadedFile ? `<div class="text-xs text-emerald-700 font-semibold mt-2">Uploaded: ${esc(con.uploadedFile.name)}</div>` : ''}
+            </div>
+          `}
         </div>
+      ` : ''}
 
-        ${con.mode === 'builder' ? `
-          <div class="grid sm:grid-cols-2 gap-4">
-            <div class="sm:col-span-2">
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Preamble (2 to 3 sentences) *</label>
-              <textarea data-con="preamble" rows="2" placeholder="We, the students of UTT, establish this club to..."
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.preamble)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 3: Membership Criteria &amp; Revocation</label>
-              <textarea data-con="membershipCriteria" rows="3"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.membershipCriteria)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 4: Meetings, Quorum &amp; Voting</label>
-              <textarea data-con="meetings" rows="3"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.meetings)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 5: Officers, Terms &amp; Limits</label>
-              <textarea data-con="officers" rows="3"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.officers)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 6: Elections, Appointments, Vacancies &amp; Removal</label>
-              <textarea data-con="elections" rows="4"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.elections)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Articles 7 &amp; 8: Committees &amp; By-Laws</label>
-              <textarea data-con="committees" rows="2"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.committees)}</textarea>
-            </div>
-            <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Articles 9 &amp; 10: Amendments &amp; Ratification</label>
-              <textarea data-con="amendments" rows="2"
-                class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.amendments)}</textarea>
+      ${plan.needsEvents ? `
+        <div class="${plan.needsConstitution ? 'pt-6 border-t border-slate-100' : ''} space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 class="font-display text-xl font-bold text-slate-900">${plan.needsConstitution ? '2. Proposed Events &amp; Projected Costs' : 'Proposed Events &amp; Projected Costs'}</h2>
+            <div class="inline-flex rounded-xl bg-slate-100 p-1">
+              <button id="ev-mode-builder" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${state.payload.eventsMode === 'builder' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Guided Table</button>
+              <button id="ev-mode-upload" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${state.payload.eventsMode === 'upload' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Upload Own File</button>
             </div>
           </div>
-          <div class="rounded-2xl bg-spartan-50 border border-spartan-200 p-3 text-xs text-spartan-900">
-            <strong>Auto-included:</strong> Articles 1 &amp; 2 (Club Name &amp; Purpose from Step 1), plus mandatory UTT non-discrimination &amp; Student Guild compliance clauses.
-          </div>
-        ` : `
-          <div class="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-7 text-center space-y-2.5">
-            <p class="text-sm font-semibold text-slate-700">Upload your Club Constitution (PDF or DOCX)</p>
-            <input id="f-con-upload" type="file" accept=".pdf,.doc,.docx" class="text-xs text-slate-600" />
-            ${con.uploadedFile ? `<div class="text-xs text-emerald-700 font-semibold mt-2">Uploaded: ${esc(con.uploadedFile.name)}</div>` : ''}
-          </div>
-        `}
-      </div>
 
-      <div class="pt-6 border-t border-slate-100 space-y-4">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h2 class="font-display text-xl font-bold text-slate-900">2. Proposed Events &amp; Projected Costs</h2>
-          <div class="inline-flex rounded-xl bg-slate-100 p-1">
-            <button id="ev-mode-builder" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${state.payload.eventsMode === 'builder' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Guided Table</button>
-            <button id="ev-mode-upload" class="px-3.5 py-1.5 rounded-lg text-xs font-semibold transition ${state.payload.eventsMode === 'upload' ? 'bg-white text-spartan-800 shadow-sm' : 'text-slate-600'}">Upload Own File</button>
-          </div>
-        </div>
+          ${state.payload.eventsMode === 'builder' ? `
+            <div class="space-y-3">
+              <div class="hidden sm:grid grid-cols-12 gap-2.5 px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                <div class="col-span-4">Event / Activity Name</div>
+                <div class="col-span-2">Target Date</div>
+                <div class="col-span-3">Brief Description</div>
+                <div class="col-span-2">Est. Cost (TTD $)</div>
+                <div class="col-span-1"></div>
+              </div>
 
-        ${state.payload.eventsMode === 'builder' ? `
-          <div class="space-y-3">
-            <div class="hidden sm:grid grid-cols-12 gap-2.5 px-1 text-[11px] font-bold uppercase tracking-wider text-slate-500">
-              <div class="col-span-4">Event / Activity Name</div>
-              <div class="col-span-2">Target Date</div>
-              <div class="col-span-3">Brief Description</div>
-              <div class="col-span-2">Est. Cost (TTD $)</div>
-              <div class="col-span-1"></div>
-            </div>
-
-            ${state.payload.events.map((ev, idx) => `
-              <div class="grid grid-cols-12 gap-2.5 items-center">
-                <div class="col-span-12 sm:col-span-4">
-                  <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Event / Activity Name</label>
-                  <input data-idx="${idx}" data-field="title" type="text" value="${esc(ev.title)}" placeholder="Event / Activity Name"
-                    class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
-                </div>
-                <div class="col-span-6 sm:col-span-2">
-                  <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Target Date</label>
-                  <button type="button" data-date-idx="${idx}"
-                    class="ev-date-btn modern-input w-full flex items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-spartan-400 px-3 py-2.5 text-sm text-left transition">
-                    <span class="truncate ${ev.date ? 'text-slate-900 font-medium' : 'text-slate-400'}">${ev.date ? esc(formatReadableDate(ev.date)) : 'Pick date'}</span>
-                    ${ICONS.calendar}
-                  </button>
-                </div>
-                <div class="col-span-6 sm:col-span-3">
-                  <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Brief Description</label>
-                  <input data-idx="${idx}" data-field="description" type="text" value="${esc(ev.description)}" placeholder="Brief Description"
-                    class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
-                </div>
-                <div class="col-span-10 sm:col-span-2">
-                  <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Est. Cost (TTD $)</label>
-                  <div class="flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 overflow-hidden transition">
-                    <span class="pl-3 pr-1 text-xs font-mono font-bold text-slate-400">$</span>
-                    <input data-idx="${idx}" type="text" inputmode="decimal" value="${esc(ev.cost)}" placeholder="0"
-                      class="ev-cost-inp w-full pr-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none" />
+              ${state.payload.events.map((ev, idx) => `
+                <div class="grid grid-cols-12 gap-2.5 items-center">
+                  <div class="col-span-12 sm:col-span-4">
+                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Event / Activity Name</label>
+                    <input data-idx="${idx}" data-field="title" type="text" value="${esc(ev.title)}" placeholder="Event / Activity Name"
+                      class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
                   </div>
+                  <div class="col-span-6 sm:col-span-2">
+                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Target Date</label>
+                    <button type="button" data-date-idx="${idx}"
+                      class="ev-date-btn modern-input w-full flex items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-spartan-400 px-3 py-2.5 text-sm text-left transition">
+                      <span class="truncate ${ev.date ? 'text-slate-900 font-medium' : 'text-slate-400'}">${ev.date ? esc(formatReadableDate(ev.date)) : 'Pick date'}</span>
+                      ${ICONS.calendar}
+                    </button>
+                  </div>
+                  <div class="col-span-6 sm:col-span-3">
+                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Brief Description</label>
+                    <input data-idx="${idx}" data-field="description" type="text" value="${esc(ev.description)}" placeholder="Brief Description"
+                      class="ev-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-3.5 py-2.5 text-sm" />
+                  </div>
+                  <div class="col-span-10 sm:col-span-2">
+                    <label class="sm:hidden block text-[11px] font-semibold text-slate-500 mb-1">Est. Cost (TTD $)</label>
+                    <div class="flex items-center rounded-xl border border-slate-200 bg-slate-50 focus-within:bg-white focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 overflow-hidden transition">
+                      <span class="pl-3 pr-1 text-xs font-mono font-bold text-slate-400">$</span>
+                      <input data-idx="${idx}" type="text" inputmode="decimal" value="${esc(ev.cost)}" placeholder="0"
+                        class="ev-cost-inp w-full pr-3 py-2.5 text-sm font-mono bg-transparent focus:outline-none" />
+                    </div>
+                  </div>
+                  <button data-del="${idx}" class="ev-del col-span-2 sm:col-span-1 text-xs text-rose-600 hover:bg-rose-50 py-2.5 rounded-xl font-semibold transition">✕</button>
                 </div>
-                <button data-del="${idx}" class="ev-del col-span-2 sm:col-span-1 text-xs text-rose-600 hover:bg-rose-50 py-2.5 rounded-xl font-semibold transition">✕</button>
-              </div>
-            `).join('')}
+              `).join('')}
 
-            <div class="flex flex-wrap items-center justify-between gap-3 pt-3">
-              <button id="btn-add-event" class="btn-primary text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-4 py-2.5 rounded-xl">+ Add Event</button>
-              <div id="events-total-badge" class="font-display text-sm font-bold text-spartan-900 bg-spartan-50 border border-spartan-200 px-4 py-2.5 rounded-xl transition">
-                Total Projected: TT$${calcTotal().toFixed(2)}
+              <div class="flex flex-wrap items-center justify-between gap-3 pt-3">
+                <button id="btn-add-event" class="btn-primary text-xs font-semibold bg-spartan-700 hover:bg-spartan-800 text-white px-4 py-2.5 rounded-xl">+ Add Event</button>
+                <div id="events-total-badge" class="font-display text-sm font-bold text-spartan-900 bg-spartan-50 border border-spartan-200 px-4 py-2.5 rounded-xl transition">
+                  Total Projected: TT$${calcTotal().toFixed(2)}
+                </div>
               </div>
             </div>
-          </div>
-        ` : `
-          <div class="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-7 text-center space-y-2.5">
-            <p class="text-sm font-semibold text-slate-700">Upload Proposed Events &amp; Budget (PDF, DOCX, or XLSX)</p>
-            <input id="f-ev-upload" type="file" accept=".pdf,.doc,.docx,.xlsx,.csv" class="text-xs text-slate-600" />
-            ${state.payload.eventsUploadedFile ? `<div class="text-xs text-emerald-700 font-semibold mt-2">Uploaded: ${esc(state.payload.eventsUploadedFile.name)}</div>` : ''}
-          </div>
-        `}
-      </div>
+          ` : `
+            <div class="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-7 text-center space-y-2.5">
+              <p class="text-sm font-semibold text-slate-700">Upload Proposed Events &amp; Budget (PDF, DOCX, or XLSX)</p>
+              <input id="f-ev-upload" type="file" accept=".pdf,.doc,.docx,.xlsx,.csv" class="text-xs text-slate-600" />
+              ${state.payload.eventsUploadedFile ? `<div class="text-xs text-emerald-700 font-semibold mt-2">Uploaded: ${esc(state.payload.eventsUploadedFile.name)}</div>` : ''}
+            </div>
+          `}
+        </div>
+      ` : ''}
     </div>
   `;
 
@@ -2167,10 +2406,32 @@ function renderStep5ConstitutionEvents(el) {
     }
   }
 
-  el.querySelector('#con-mode-builder').addEventListener('click', () => { state.payload.constitution.mode = 'builder'; scheduleAutoSave(); state._renderStepInPlace(); });
-  el.querySelector('#con-mode-upload').addEventListener('click', () => { state.payload.constitution.mode = 'upload'; scheduleAutoSave(); state._renderStepInPlace(); });
-  el.querySelector('#ev-mode-builder').addEventListener('click', () => { state.payload.eventsMode = 'builder'; scheduleAutoSave(); state._renderStepInPlace(); });
-  el.querySelector('#ev-mode-upload').addEventListener('click', () => { state.payload.eventsMode = 'upload'; scheduleAutoSave(); state._renderStepInPlace(); });
+  el.querySelector('#con-mode-builder')?.addEventListener('click', () => { state.payload.constitution.mode = 'builder'; scheduleAutoSave(); state._renderStepInPlace(); });
+  el.querySelector('#con-mode-upload')?.addEventListener('click', () => { state.payload.constitution.mode = 'upload'; scheduleAutoSave(); state._renderStepInPlace(); });
+  el.querySelector('#ev-mode-builder')?.addEventListener('click', () => { state.payload.eventsMode = 'builder'; scheduleAutoSave(); state._renderStepInPlace(); });
+  el.querySelector('#ev-mode-upload')?.addEventListener('click', () => { state.payload.eventsMode = 'upload'; scheduleAutoSave(); state._renderStepInPlace(); });
+
+  el.querySelector('#f-con-logo')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await compressLogoImage(file);
+      state.payload.constitution.logoDataUrl = dataUrl;
+      state.payload.constitution.logoName = file.name;
+      scheduleAutoSave();
+      toast('Club logo added to Constitution!', 'success');
+      state._renderStepInPlace();
+    } catch (err) {
+      toast(err.message || 'Could not load logo image.', 'error');
+    }
+  });
+
+  el.querySelector('#btn-clear-con-logo')?.addEventListener('click', () => {
+    state.payload.constitution.logoDataUrl = null;
+    state.payload.constitution.logoName = '';
+    scheduleAutoSave();
+    state._renderStepInPlace();
+  });
 
   el.querySelectorAll('.con-inp').forEach((inp) => {
     inp.addEventListener('input', (e) => {
@@ -2203,16 +2464,6 @@ function renderStep5ConstitutionEvents(el) {
         scheduleAutoSave();
         state._renderStepInPlace();
       });
-    });
-  });
-
-  // Numeric-only cost fields + 2-second debounced total update with pop animation
-  el.querySelectorAll('.officer-email-input').forEach((inp) => {
-    inp.addEventListener('input', (e) => {
-      const clean = stripEmailDomain(e.target.value);
-      if (e.target.value !== clean) e.target.value = clean;
-      state.payload.officers[e.target.dataset.role].email = buildDomainEmail(clean, 'we.utt.edu.tt');
-      scheduleAutoSave();
     });
   });
 
@@ -2262,15 +2513,18 @@ function renderStep5ConstitutionEvents(el) {
 
 // ---------- STEP 6: EXECUTIVE OFFICER SIGNATURES (DRAW OR UPLOAD PHOTO) ----------
 function renderStep6Signatures(el) {
+  const plan = getAppPlan();
+  const rolesToSign = plan.needsAll5Sigs ? PORTAL_CONFIG.OFFICER_ROLES : [PORTAL_CONFIG.OFFICER_ROLES[0]];
+
   el.innerHTML = `
     <div class="space-y-5">
       <div>
-        <h2 class="font-display text-xl font-bold text-slate-900">Executive Officer Signatures</h2>
-        <p class="text-xs text-slate-500 mt-1">Sign below, upload a signature photo, or share each officer's link.</p>
+        <h2 class="font-display text-xl font-bold text-slate-900">${plan.needsAll5Sigs ? 'Executive Officer Signatures' : 'President / Chairperson Signature'}</h2>
+        <p class="text-xs text-slate-500 mt-1">Sign below, upload a signature photo, or share ${plan.needsAll5Sigs ? "each officer's" : 'the signing'} link.</p>
       </div>
 
       <div class="space-y-4">
-        ${PORTAL_CONFIG.OFFICER_ROLES.map((role, idx) => {
+        ${rolesToSign.map((role, idx) => {
           const o = state.payload.officers[role.key] || {};
           const sig = state.payload.signatures[role.key];
           const link = buildShareSignUrl(role.key);
@@ -2324,7 +2578,7 @@ function renderStep6Signatures(el) {
   });
 
   const padMap = {};
-  PORTAL_CONFIG.OFFICER_ROLES.forEach((role) => {
+  rolesToSign.forEach((role) => {
     const canvas = el.querySelector(`#pad-${role.key}`);
     const pad = mountSignaturePad(canvas, {
       initialDataUrl: state.payload.signatures[role.key]?.dataUrl || null,
@@ -2631,7 +2885,11 @@ function openFileErrorModal(preselectedFile = '') {
   modal.querySelector('#err-modal-close').addEventListener('click', close);
 
   // Inline searchable file selector inside Report Error modal
-  const allFileLabels = [...PREVIEW_FILES.map(([, l]) => l), 'Multiple / Other Files'];
+  const activePlan = getAppPlan();
+  const allFileLabels = [
+    ...PREVIEW_FILES.filter(([id]) => activePlan.req.has(id)).map(([, l]) => l),
+    'Multiple / Other Files',
+  ];
   let selectedErrorFile = preselectedFile || '';
   const errFileRoot = modal.querySelector('#err-file-root');
   const errFileInput = modal.querySelector('#err-file-input');
@@ -2744,6 +3002,8 @@ function openFileErrorModal(preselectedFile = '') {
 // ---------- STEP 7: REVIEW, ONLINE PDF PREVIEWS & FINAL SUBMIT ----------
 function renderStep7ReviewSubmit(el) {
   const check = getValidationChecklist();
+  const plan = check.plan;
+  const visiblePreviews = PREVIEW_FILES.filter(([id]) => plan.req.has(id));
   el.innerHTML = `
     <div class="space-y-6">
       <div>
@@ -2759,7 +3019,7 @@ function renderStep7ReviewSubmit(el) {
               </span>
               <span class="text-sm font-medium ${item.ok ? 'text-slate-800' : 'text-rose-900'}">${item.label}</span>
             </div>
-            ${!item.ok ? `<button data-goto="${item.step}" class="goto-step-btn text-xs font-bold text-spartan-800 hover:underline">Fix in Step ${item.step} →</button>` : ''}
+            ${!item.ok ? `<button data-goto="${item.step}" class="goto-step-btn text-xs font-bold text-spartan-800 hover:underline">Fix →</button>` : ''}
           </div>
         `).join('')}
       </div>
@@ -2772,7 +3032,7 @@ function renderStep7ReviewSubmit(el) {
           </button>
         </div>
         <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-          ${PREVIEW_FILES.map(([id, label]) => `
+          ${visiblePreviews.map(([id, label]) => `
             <button data-pdf="${id}" data-label="${esc(label)}" class="preview-pdf-btn inline-flex items-center gap-2 text-xs font-semibold bg-white border border-slate-200 hover:border-spartan-500 hover:shadow-sm px-3.5 py-2.5 rounded-xl text-left transition">
               ${ICONS.fileSm}
               <span class="truncate">${label}</span>
@@ -2788,7 +3048,11 @@ function renderStep7ReviewSubmit(el) {
               ? 'btn-primary bg-spartan-700 hover:bg-spartan-800 text-white cursor-pointer'
               : 'bg-slate-200 text-slate-500 cursor-not-allowed'
           }">
-          ${check.allReady ? 'Generate All PDFs & Submit Club Application' : 'Complete All Required Steps Above to Unlock Submit'}
+          ${check.allReady
+            ? (plan.isCustom
+              ? `Generate ${visiblePreviews.length} PDF${visiblePreviews.length === 1 ? '' : 's'} & Submit Club Application`
+              : 'Generate All PDFs & Submit Club Application')
+            : 'Complete All Required Steps Above to Unlock Submit'}
         </button>
       </div>
     </div>
@@ -2848,7 +3112,9 @@ function renderStep7ReviewSubmit(el) {
     } catch (err) {
       toast(err.message || 'Submission failed. Please try again.', 'error');
       btn.disabled = false;
-      btn.textContent = 'Generate All PDFs & Submit Club Application';
+      btn.textContent = plan.isCustom
+        ? `Generate ${visiblePreviews.length} PDF${visiblePreviews.length === 1 ? '' : 's'} & Submit Club Application`
+        : 'Generate All PDFs & Submit Club Application';
     }
   });
 }
@@ -2955,19 +3221,26 @@ function renderRemoteSignView(main) {
         try {
           const templates = isLiveBackend() ? (await fetchDriveTemplates()).templates : {};
           const safeName = (state.payload.club?.name || 'Club').replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '');
+          const req = getAppPlan(state.payload).req;
           const updatedFiles = [];
           if (isAdvisor) {
-            const b = await buildAdvisorPdf(state.payload, templates.advisor?.base64 || null);
-            updatedFiles.push({ filename: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b) });
+            if (req.has('advisor')) {
+              const b = await buildAdvisorPdf(state.payload, templates.advisor?.base64 || null);
+              updatedFiles.push({ filename: `03_Advisor_Letter_of_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b) });
+            }
           } else {
-            const b4 = await buildLeaderAgreementPdf(state.payload, templates.leader?.base64 || null);
-            updatedFiles.push({ filename: `04_Student_Leader_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b4) });
-            if (roleKey === 'president') {
+            if (req.has('leader')) {
+              const b4 = await buildLeaderAgreementPdf(state.payload, templates.leader?.base64 || null);
+              updatedFiles.push({ filename: `04_Student_Leader_Agreement_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b4) });
+            }
+            if (roleKey === 'president' && req.has('recognition')) {
               const b1 = await buildRecognitionPdf(state.payload, templates.recognition?.base64 || null);
               updatedFiles.push({ filename: `01_Request_for_Recognition_${safeName}.pdf`, mimeType: 'application/pdf', base64: uint8ArrayToBase64(b1) });
             }
           }
-          await updateDriveFiles(state.applicationKey, updatedFiles);
+          if (updatedFiles.length > 0) {
+            await updateDriveFiles(state.applicationKey, updatedFiles);
+          }
         } catch (syncErr) {
           console.warn('Drive PDF auto-update warning:', syncErr);
         }
@@ -3003,7 +3276,7 @@ function renderSubmittedView(main) {
           <div class="text-[11px] uppercase tracking-widest text-slate-500 font-semibold">Application Key</div>
           <code class="font-mono text-2xl font-bold text-spartan-800">${esc(state.applicationKey)}</code>
         </div>
-        ${state.payload.advisor.signMethod === 'paper' ? `
+        ${getAppPlan(state.payload).needsAdvisorStep && state.payload.advisor.signMethod === 'paper' ? `
           <div class="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-900 text-left">
             <strong>Reminder (Advisor Paper Signature):</strong> Remember to hand in your physically signed Advisor Letter of Agreement if you haven't uploaded a scan yet.
           </div>
