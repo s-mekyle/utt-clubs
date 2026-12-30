@@ -8,8 +8,8 @@
  *   UTT-formatted fallback PDF so students and admins can preview, print, and submit seamlessly.
  * - Also generates Club Constitution and Proposed Events & Budget PDFs from the guided builders.
  */
-import { PDF_COORDINATES } from './pdfCoordinates.js?v=10';
-import { PORTAL_CONFIG } from './config.js?v=10';
+import { PDF_COORDINATES } from './pdfCoordinates.js?v=11';
+import { PORTAL_CONFIG } from './config.js?v=11';
 
 function getPdfLib() {
   if (!window.PDFLib) {
@@ -889,7 +889,7 @@ export async function buildConstitutionPdf(payload) {
     ['ARTICLE THREE: MEMBERSHIP & NON-DISCRIMINATION', `Section 1. Membership is open to all registered degree-seeking students of the University of Trinidad and Tobago (UTT). ${con.membershipCriteria || ''}\nSection 2. ${clubName} will abide by those policies and regulations set forth by the Student Guild and the University of Trinidad and Tobago.\nSection 3. ${clubName} will make no regulation which discriminates against an individual on any grounds, including sex, race, religion, disability, sexual origin, and national identity.`],
     ['ARTICLE FOUR: MEETINGS AND PROCEDURES', con.meetings || 'Regular meetings shall be held bi-weekly during each semester. Quorum shall consist of 50% plus one of active members. Decisions shall be made by simple majority vote.'],
     ['ARTICLE FIVE: OFFICERS', con.officers || 'The Executive Board shall consist of President, Vice-President, Secretary, Treasurer, and Public Relations Officer. All officers must maintain a minimum 2.0 GPA. Only enrolled UTT students may hold the office of President or Treasurer, and no single member may hold both simultaneously.'],
-    ['ARTICLE SIX: ELECTIONS, VACANCIES & REMOVAL', con.elections || 'Elections shall be held at least once per academic year by secret ballot of active members. An officer may be removed for neglect of duty or misconduct by a two-thirds majority vote of active membership.'],
+    ['ARTICLE SIX: ELECTING, APPOINTING, AND REMOVING OFFICERS', con.elections || 'Elections shall be held at least once per academic year by secret ballot of active members. Non-elected or interim officers may be appointed by the President with majority approval of the Executive Board (specific appointment procedures shall be placed in the by-laws). An officer may be impeached and removed for neglect of duty or misconduct by a two-thirds majority vote of active membership. Mid-term vacancies shall be filled temporarily by Board appointment and permanently by special election within 30 days.'],
     ['ARTICLE SEVEN & EIGHT: COMMITTEES & BY-LAWS', con.committees || 'Standing or ad-hoc committees may be established by the Executive Board as needed. By-laws may be established or amended by majority vote of the membership.'],
     ['ARTICLE NINE & TEN: AMENDMENTS & RATIFICATION', con.amendments || 'Amendments to this Constitution may be proposed by any active member and require a two-thirds majority vote for adoption. This Constitution is established by a three-fourths majority vote of the founding membership.'],
   ];

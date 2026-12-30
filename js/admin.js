@@ -1,7 +1,7 @@
 /**
  * Admin Tracking Dashboard for Giovann Valentine (Vice President) & Mekyle Sieunarine (Admin)
  */
-import { PORTAL_CONFIG } from './config.js?v=10';
+import { PORTAL_CONFIG } from './config.js?v=11';
 import {
   adminLogin,
   adminListApplications,
@@ -13,7 +13,7 @@ import {
   updateDriveFiles,
   fetchDriveTemplates,
   isLiveBackend,
-} from './api.js?v=10';
+} from './api.js?v=11';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -26,7 +26,7 @@ import {
   buildConstitutionPdf,
   buildEventsBudgetPdf,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=10';
+} from './pdfEngine.js?v=11';
 
 const STATUS_OPTIONS = ['Draft', 'Submitted', 'Under Review', 'Approved', 'Needs Revision'];
 
@@ -853,8 +853,8 @@ function openAdminFormEditor(kind, label, fullData, appRow, { toast, onSaved }) 
         <textarea id="ae-con-officers" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.officers)}</textarea>
       </div>
       <div>
-        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 6: Elections &amp; Removal</label>
-        <textarea id="ae-con-elections" rows="2" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.elections)}</textarea>
+        <label class="block text-xs font-semibold text-slate-700 mb-1">Article 6: Elections, Appointments, Vacancies &amp; Removal</label>
+        <textarea id="ae-con-elections" rows="3" class="modern-input w-full rounded-xl border border-slate-200 px-3 py-2 text-xs">${escapeHtml(p.constitution.elections)}</textarea>
       </div>
       <div>
         <label class="block text-xs font-semibold text-slate-700 mb-1">Articles 7 &amp; 8: Committees &amp; By-Laws</label>

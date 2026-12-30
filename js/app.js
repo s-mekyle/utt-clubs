@@ -2,7 +2,7 @@
  * San Fernando Student Guild | Club & Organisation Recognition Portal
  * Main Application Controller
  */
-import { PORTAL_CONFIG } from './config.js?v=10';
+import { PORTAL_CONFIG } from './config.js?v=11';
 import {
   isLiveBackend,
   createApplication,
@@ -13,8 +13,8 @@ import {
   reportFileError,
   fetchAcademicEvents,
   updateDriveFiles,
-} from './api.js?v=10';
-import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=10';
+} from './api.js?v=11';
+import { mountSignaturePad, removeSignatureBackground } from './signaturePad.js?v=11';
 import {
   buildFullRoster,
   buildRecognitionPdf,
@@ -29,8 +29,8 @@ import {
   buildSubmissionPacket,
   triggerPdfDownload,
   uint8ArrayToBase64,
-} from './pdfEngine.js?v=10';
-import { renderAdminView } from './admin.js?v=10';
+} from './pdfEngine.js?v=11';
+import { renderAdminView } from './admin.js?v=11';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -102,7 +102,7 @@ function defaultPayload() {
       membershipCriteria: 'Open to all degree-seeking UTT students (max 25% staff/faculty/alumni). Membership may be revoked by a two-thirds Board vote for violation of UTT or club policies.',
       meetings: 'Regular meetings are held bi-weekly during each semester and called by the President. Quorum is 50% + 1 of active members; decisions pass by simple majority vote.',
       officers: 'Executive officers (President, Vice-President, Secretary, Treasurer, PRO) serve a 1-year term (max 2 consecutive terms) and must maintain a 2.0+ GPA. No student may hold both President and Treasurer.',
-      elections: 'Elections are held annually by secret ballot. Officers may be impeached/removed by a two-thirds vote. Mid-term vacancies are filled within 30 days.',
+      elections: 'Elections are held at least once per academic year by secret ballot of active members. Non-elected or interim officers may be appointed by the President with majority approval of the Executive Board (specific appointment procedures are detailed in the by-laws). Officers may be impeached and removed for neglect of duty or misconduct by a two-thirds majority vote. Mid-term vacancies are filled temporarily by Board appointment and permanently by special election within 30 days.',
       committees: 'Standing or ad-hoc committees may be formed or dissolved by the Executive Board. By-laws are established and amended by majority vote.',
       amendments: 'Amendments may be proposed by any active member and require a two-thirds vote. This constitution is established by a three-fourths majority vote.',
       uploadedFile: null,
@@ -2060,8 +2060,8 @@ function renderStep5ConstitutionEvents(el) {
                 class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.officers)}</textarea>
             </div>
             <div>
-              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 6: Elections, Vacancies &amp; Removal</label>
-              <textarea data-con="elections" rows="3"
+              <label class="block text-xs font-semibold text-slate-700 mb-1.5">Article 6: Elections, Appointments, Vacancies &amp; Removal</label>
+              <textarea data-con="elections" rows="4"
                 class="con-inp modern-input w-full rounded-xl border border-slate-200 bg-slate-50 focus:bg-white px-4 py-3 text-sm">${esc(con.elections)}</textarea>
             </div>
             <div>
