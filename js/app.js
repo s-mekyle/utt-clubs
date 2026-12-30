@@ -30,7 +30,7 @@ import {
   triggerPdfDownload,
   uint8ArrayToBase64,
 } from './pdfEngine.js?v=14';
-import { renderAdminView } from './admin.js?v=14';
+import { renderAdminView } from './admin.js?v=15';
 
 const STEPS = [
   { id: 1, label: 'Club & Email' },
@@ -74,11 +74,11 @@ function defaultPayload() {
       emailChoice2: '',
     },
     officers: {
-      president: { name: '', studentId: '', phone: '', email: '' },
-      vicePresident: { name: '', studentId: '', phone: '', email: '' },
-      secretary: { name: '', studentId: '', phone: '', email: '' },
-      treasurer: { name: '', studentId: '', phone: '', email: '' },
-      pro: { name: '', studentId: '', phone: '', email: '' },
+      president: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      vicePresident: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      secretary: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      treasurer: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
+      pro: { firstName: '', middleName: '', lastName: '', name: '', studentId: '', phone: '', email: '', emailEdited: false },
     },
     gpaConfirmed: false,
     members: [
@@ -556,7 +556,70 @@ function buildDomainEmail(handle, domain) {
   return clean ? `${clean}@${domain}` : '';
 }
 
-function renderDomainEmailInput({ id = '', attrs = '', value = '', domain = 'we.utt.edu.tt', placeholder = 'username', inputClass = '' }) {
+function normalizeEmailNamePart(raw) {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[øØ]/g, 'o')
+    .replace(/[đĐ]/g, 'd')
+    .replace(/[łŁ]/g, 'l')
+    .replace(/ß/g, 'ss')
+    .replace(/æ/gi, 'ae')
+    .replace(/œ/gi, 'oe')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function buildOfficerFullName(o) {
+  if (!o) return '';
+  return [o.firstName, o.middleName, o.lastName]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+function computeOfficerEmailPrefix(o) {
+  if (!o) return '';
+  const first = normalizeEmailNamePart(o.firstName);
+  const last = normalizeEmailNamePart(o.lastName);
+  if (!first || !last) return '';
+  const idDigits = String(o.studentId || '').replace(/\D/g, '');
+  const last3 = idDigits.length >= 3 ? idDigits.slice(-3) : idDigits;
+  return `${first}.${last}${last3}`;
+}
+
+function hydrateOfficerRecord(baseOfficer, savedOfficer) {
+  const merged = { ...baseOfficer, ...(savedOfficer || {}) };
+  const combined = buildOfficerFullName(merged);
+  const savedFull = String(merged.name || '').trim();
+  if (savedFull && (!merged.firstName && !merged.lastName || (combined && combined !== savedFull))) {
+    const parts = savedFull.split(/\s+/).filter(Boolean);
+    if (parts.length === 1) {
+      merged.firstName = parts[0];
+      merged.middleName = '';
+      merged.lastName = '';
+    } else if (parts.length === 2) {
+      merged.firstName = parts[0];
+      merged.middleName = '';
+      merged.lastName = parts[1];
+    } else if (parts.length >= 3) {
+      merged.firstName = parts[0];
+      merged.middleName = parts.slice(1, -1).join(' ');
+      merged.lastName = parts[parts.length - 1];
+    }
+  }
+  merged.name = buildOfficerFullName(merged) || savedFull;
+  if (typeof savedOfficer?.emailEdited === 'boolean') {
+    merged.emailEdited = savedOfficer.emailEdited;
+  } else {
+    const curHandle = stripEmailDomain(merged.email);
+    const autoHandle = computeOfficerEmailPrefix(merged);
+    merged.emailEdited = Boolean(curHandle && curHandle !== autoHandle);
+  }
+  return merged;
+}
+
+function renderDomainEmailInput({ id = '', attrs = '', value = '', domain = 'we.utt.edu.tt', placeholder = '', inputClass = '' }) {
   const handle = stripEmailDomain(value);
   return `
     <div class="flex rounded-xl border border-slate-200 bg-white overflow-hidden focus-within:border-spartan-600 focus-within:ring-4 focus-within:ring-spartan-500/15 transition">
@@ -904,11 +967,12 @@ function getValidationChecklist() {
 
   let officersOk = true;
   if (plan.needsPresidentOnly) {
-    officersOk = Boolean(p.officers.president?.name?.trim());
+    const pres = p.officers.president || {};
+    officersOk = Boolean(pres.firstName?.trim() && pres.lastName?.trim());
   } else if (plan.needsAll5Officers) {
     officersOk = PORTAL_CONFIG.OFFICER_ROLES.every((r) => {
       const o = p.officers[r.key] || {};
-      const nameOk = Boolean(o.name?.trim());
+      const nameOk = Boolean(o.firstName?.trim() && o.lastName?.trim());
       const idOk = !plan.needsOfficerId || Boolean(o.studentId?.trim());
       const contactOk = !plan.needsOfficerContact || (extractLocalDigits(o.phone).length === 7 && Boolean(o.email?.trim()));
       return nameOk && idOk && contactOk;
@@ -1403,11 +1467,11 @@ function mergeWithDefaults(saved) {
     ...saved,
     club: { ...base.club, ...(saved.club || {}) },
     officers: {
-      president: { ...base.officers.president, ...(saved.officers?.president || {}) },
-      vicePresident: { ...base.officers.vicePresident, ...(saved.officers?.vicePresident || {}) },
-      secretary: { ...base.officers.secretary, ...(saved.officers?.secretary || {}) },
-      treasurer: { ...base.officers.treasurer, ...(saved.officers?.treasurer || {}) },
-      pro: { ...base.officers.pro, ...(saved.officers?.pro || {}) },
+      president: hydrateOfficerRecord(base.officers.president, saved.officers?.president),
+      vicePresident: hydrateOfficerRecord(base.officers.vicePresident, saved.officers?.vicePresident),
+      secretary: hydrateOfficerRecord(base.officers.secretary, saved.officers?.secretary),
+      treasurer: hydrateOfficerRecord(base.officers.treasurer, saved.officers?.treasurer),
+      pro: hydrateOfficerRecord(base.officers.pro, saved.officers?.pro),
     },
     advisor: { ...base.advisor, ...(saved.advisor || {}) },
     constitution: { ...base.constitution, ...(saved.constitution || {}) },
@@ -1815,34 +1879,56 @@ function renderStep2Officers(el) {
                   ${role.duties}
                 </p>
               </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div class="${!plan.needsOfficerId && !plan.needsOfficerContact ? 'sm:col-span-2' : ''}">
-                  <label class="block text-[11px] font-semibold text-slate-600 mb-1">Full Name *</label>
-                  <input data-role="${role.key}" data-field="name" type="text" value="${esc(o.name)}" placeholder="Full Name"
-                    class="officer-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
-                </div>
-                ${plan.needsOfficerId ? `
+              <div class="space-y-3.5">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
-                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Student ID # *</label>
-                    <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Student ID #"
-                      class="officer-id-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono" />
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">First Name *</label>
+                    <input data-role="${role.key}" data-field="firstName" type="text" value="${esc(o.firstName)}" placeholder="First Name"
+                      class="officer-name-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Middle Name <span class="font-normal text-slate-400">(Optional)</span></label>
+                    <input data-role="${role.key}" data-field="middleName" type="text" value="${esc(o.middleName)}" placeholder="Middle Name"
+                      class="officer-name-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                  </div>
+                  <div>
+                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Last Name *</label>
+                    <input data-role="${role.key}" data-field="lastName" type="text" value="${esc(o.lastName)}" placeholder="Last Name"
+                      class="officer-name-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm" />
+                  </div>
+                </div>
+                ${plan.needsOfficerId || plan.needsOfficerContact ? `
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    ${plan.needsOfficerId ? `
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Student ID # *</label>
+                        <input data-role="${role.key}" data-field="studentId" type="text" inputmode="numeric" value="${esc(o.studentId)}" placeholder="Student ID #"
+                          class="officer-id-input modern-input w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-mono" />
+                      </div>
+                    ` : ''}
+                    ${plan.needsOfficerContact ? `
+                      <div>
+                        <label class="block text-[11px] font-semibold text-slate-600 mb-1">Contact Number *</label>
+                        ${renderMaskedPhoneInput({
+                          attrs: `data-role="${role.key}"`,
+                          value: o.phone,
+                        })}
+                      </div>
+                    ` : ''}
                   </div>
                 ` : ''}
                 ${plan.needsOfficerContact ? `
                   <div>
-                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Contact Number *</label>
-                    ${renderMaskedPhoneInput({
-                      attrs: `data-role="${role.key}"`,
-                      value: o.phone,
-                    })}
-                  </div>
-                  <div>
-                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">UTT Email *</label>
+                    <div class="flex items-center justify-between gap-2 mb-1">
+                      <label class="block text-[11px] font-semibold text-slate-600">UTT Email *</label>
+                      <span class="text-[10px] text-slate-400">Auto-filled from name &amp; ID (editable)</span>
+                    </div>
                     ${renderDomainEmailInput({
+                      id: `f-off-email-${role.key}`,
                       attrs: `data-role="${role.key}"`,
                       value: o.email,
                       domain: 'we.utt.edu.tt',
-                      placeholder: 'firstname.lastname123',
+                      placeholder: '',
                       inputClass: 'officer-email-input',
                     })}
                   </div>
@@ -1864,19 +1950,42 @@ function renderStep2Officers(el) {
     </div>
   `;
 
-  el.querySelectorAll('.officer-input').forEach((inp) => {
+  function syncOfficerAutoEmail(roleKey) {
+    const o = state.payload.officers[roleKey];
+    if (!o || o.emailEdited) return;
+    const prefix = computeOfficerEmailPrefix(o);
+    o.email = buildDomainEmail(prefix, 'we.utt.edu.tt');
+    const emailInput = el.querySelector(`#f-off-email-${roleKey}`);
+    if (emailInput && emailInput.value !== prefix) {
+      emailInput.value = prefix;
+    }
+  }
+
+  el.querySelectorAll('.officer-name-input').forEach((inp) => {
     inp.addEventListener('input', (e) => {
       const { role, field } = e.target.dataset;
-      state.payload.officers[role][field] = e.target.value;
+      const o = state.payload.officers[role];
+      o[field] = e.target.value;
+      o.name = buildOfficerFullName(o);
+      if (field === 'firstName' || field === 'lastName') {
+        syncOfficerAutoEmail(role);
+      }
       scheduleAutoSave();
     });
   });
 
   el.querySelectorAll('.officer-email-input').forEach((inp) => {
     inp.addEventListener('input', (e) => {
+      const role = e.target.dataset.role;
+      const o = state.payload.officers[role];
       const clean = stripEmailDomain(e.target.value);
       if (e.target.value !== clean) e.target.value = clean;
-      state.payload.officers[e.target.dataset.role].email = buildDomainEmail(clean, 'we.utt.edu.tt');
+      o.email = buildDomainEmail(clean, 'we.utt.edu.tt');
+      if (!clean) {
+        o.emailEdited = false;
+      } else {
+        o.emailEdited = clean !== computeOfficerEmailPrefix(o);
+      }
       scheduleAutoSave();
     });
   });
@@ -1885,7 +1994,9 @@ function renderStep2Officers(el) {
     selector: '.officer-id-input',
     allowDecimal: false,
     onValue: (inp, val) => {
-      state.payload.officers[inp.dataset.role].studentId = val;
+      const role = inp.dataset.role;
+      state.payload.officers[role].studentId = val;
+      syncOfficerAutoEmail(role);
       scheduleAutoSave();
     },
   });
@@ -1972,7 +2083,7 @@ function renderStep3Roster(el) {
                     attrs: `data-idx="${idx}"`,
                     value: m.email,
                     domain: 'we.utt.edu.tt',
-                    placeholder: 'firstname.lastname123',
+                    placeholder: '',
                     inputClass: 'member-email-inp',
                   })}
                 </div>
@@ -2075,7 +2186,7 @@ function renderStep4Advisor(el) {
             id: 'f-adv-email',
             value: a.email,
             domain: 'utt.edu.tt',
-            placeholder: 'first.last',
+            placeholder: '',
             inputClass: 'py-3',
           })}
         </div>

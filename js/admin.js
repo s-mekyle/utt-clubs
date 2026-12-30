@@ -119,6 +119,18 @@ function serializeAdminNotes(notesArr) {
   return notesArr.length > 0 ? JSON.stringify(notesArr) : '';
 }
 
+function isNoteAuthor(note, session) {
+  if (!note || !session) return false;
+  const sessionUser = String(session.username || '').trim().toLowerCase();
+  const noteUser = String(note.authorUsername || '').trim().toLowerCase();
+  if (noteUser) {
+    return Boolean(sessionUser && noteUser === sessionUser);
+  }
+  const sessionName = String(session.displayName || '').trim().toLowerCase();
+  const noteAuthor = String(note.author || '').trim().toLowerCase();
+  return Boolean(sessionName && noteAuthor && noteAuthor !== 'admin' && noteAuthor === sessionName);
+}
+
 function buildAppShareLink(appKey) {
   const url = new URL(window.location.href);
   url.search = '';
@@ -1456,7 +1468,8 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
           ${notes.length === 0 ? `
             <div class="text-center py-8 text-xs text-slate-400">No notes posted yet. Add a note below for other admins to see.</div>
           ` : notes.map((n) => {
-            const isEditing = editingId === n.id;
+            const canManage = isNoteAuthor(n, adminSession);
+            const isEditing = canManage && editingId === n.id;
             return `
               <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2">
                 <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1464,10 +1477,12 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
                     <span class="font-display font-bold text-xs text-slate-900">${escapeHtml(n.author || 'Admin')}</span>
                     ${n.authorRole ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-spartan-50 text-spartan-800 border border-spartan-200">${escapeHtml(n.authorRole)}</span>` : ''}
                   </div>
-                  <div class="flex items-center gap-2">
-                    ${!isEditing ? `<button type="button" data-edit-id="${escapeHtml(n.id)}" class="an-edit-btn text-[11px] font-semibold text-spartan-700 hover:underline">Edit</button>` : ''}
-                    <button type="button" data-del-id="${escapeHtml(n.id)}" class="an-del-btn text-[11px] font-semibold text-rose-600 hover:underline">Delete</button>
-                  </div>
+                  ${canManage ? `
+                    <div class="flex items-center gap-2">
+                      ${!isEditing ? `<button type="button" data-edit-id="${escapeHtml(n.id)}" class="an-edit-btn text-[11px] font-semibold text-spartan-700 hover:underline">Edit</button>` : ''}
+                      <button type="button" data-del-id="${escapeHtml(n.id)}" class="an-del-btn text-[11px] font-semibold text-rose-600 hover:underline">Delete</button>
+                    </div>
+                  ` : ''}
                 </div>
 
                 ${isEditing ? `
@@ -1509,6 +1524,11 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
 
     modal.querySelectorAll('.an-edit-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
+        const target = notes.find((n) => n.id === btn.dataset.editId);
+        if (!isNoteAuthor(target, adminSession)) {
+          toast('Only the admin who posted this note can edit it.', 'error');
+          return;
+        }
         editingId = btn.dataset.editId;
         renderModal();
         modal.querySelector('#an-edit-textarea')?.focus();
@@ -1523,6 +1543,11 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
     modal.querySelector('#an-edit-save')?.addEventListener('click', async (e) => {
       const saveBtn = e.currentTarget;
       const targetId = saveBtn.dataset.saveId;
+      const target = notes.find((n) => n.id === targetId);
+      if (!isNoteAuthor(target, adminSession)) {
+        toast('Only the admin who posted this note can edit it.', 'error');
+        return;
+      }
       const newText = modal.querySelector('#an-edit-textarea').value.trim();
       if (!newText) return;
       saveBtn.disabled = true;
@@ -1530,7 +1555,13 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
       try {
         const updated = notes.map((n) =>
           n.id === targetId
-            ? { ...n, text: newText, editedAt: new Date().toISOString(), editedBy: adminSession.displayName }
+            ? {
+              ...n,
+              authorUsername: n.authorUsername || String(adminSession.username || '').trim().toLowerCase(),
+              text: newText,
+              editedAt: new Date().toISOString(),
+              editedBy: adminSession.displayName,
+            }
             : n
         );
         await persistNotes(updated);
@@ -1547,6 +1578,11 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
     modal.querySelectorAll('.an-del-btn').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const targetId = btn.dataset.delId;
+        const target = notes.find((n) => n.id === targetId);
+        if (!isNoteAuthor(target, adminSession)) {
+          toast('Only the admin who posted this note can delete it.', 'error');
+          return;
+        }
         btn.disabled = true;
         btn.textContent = '...';
         try {
@@ -1573,6 +1609,7 @@ function openAdminNotesModal(appItem, adminSession, { toast, onUpdated }) {
       try {
         const newNote = {
           id: 'n_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+          authorUsername: String(adminSession.username || '').trim().toLowerCase(),
           author: adminSession.displayName,
           authorRole: adminSession.role || '',
           text,
