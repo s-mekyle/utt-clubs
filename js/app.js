@@ -1185,7 +1185,7 @@ function renderApp() {
           ${spartanLogoHtml('h-11 w-11')}
           <div>
             <div class="font-display font-bold text-sm sm:text-base tracking-tight leading-tight group-hover:text-spartan-200 transition">
-              UTT Club Recognition Portal
+              UTT Club Portal
             </div>
             <div class="text-[11px] text-spartan-300 font-medium">San Fernando Student Guild · Student Development</div>
           </div>
